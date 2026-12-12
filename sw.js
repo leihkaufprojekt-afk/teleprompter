@@ -1,5 +1,5 @@
 // Offline-Cache für die App-Hülle
-const CACHE = 'teleprompter-v2';
+const CACHE = 'teleprompter-v3';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
@@ -12,7 +12,7 @@ self.addEventListener('activate', e => {
 });
 // Netzwerk zuerst (damit Updates ankommen), Cache als Fallback offline
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
+  if (e.request.method !== 'GET' || new URL(e.request.url).pathname.includes('/api/')) return;
   e.respondWith(
     fetch(e.request).then(res => {
       const copy = res.clone();

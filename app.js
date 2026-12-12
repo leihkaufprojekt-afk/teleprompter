@@ -794,3 +794,12 @@ requestAnimationFrame(frame);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+
+/* Laptop: Lebenszeichen an den lokalen Server. Wird der Tab geschlossen,
+   beendet sich der Server (und die Dock-App) von selbst. */
+if (IS_LOCAL) {
+  const beat = () => fetch('api/ping', { cache: 'no-store' }).catch(() => {});
+  setInterval(beat, 4000);
+  window.addEventListener('pagehide', () => { try { navigator.sendBeacon('api/bye'); } catch {} });
+  window.addEventListener('pageshow', beat);
+}
