@@ -29,6 +29,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .layout { display: grid; gap: 16px; grid-template-columns: 1fr; }
 @media (min-width: 900px) { .layout { grid-template-columns: 1.4fr 1fr; align-items: start; } }
 
+.preview-wrap { position: sticky; top: 0; z-index: 3; background: var(--card); padding: 6px 0 4px; margin: -6px 0 14px; }
+#preview { position: relative; width: 100%; aspect-ratio: 16 / 10; max-height: 45vh; overflow: hidden; border-radius: 10px; background: #000; border: 1px solid var(--line); }
+#previewText { margin: 0 auto; font-weight: 600; line-height: 1.35; color: #fff; }
+#previewLine { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed rgba(79,140,255,.7); pointer-events: none; }
+#preview::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 25%; background: linear-gradient(transparent, #000); pointer-events: none; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .card h2 { font-size: 15px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .card-head { display: flex; justify-content: space-between; align-items: baseline; }

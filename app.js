@@ -53,6 +53,7 @@ function syncSettingsUI() {
     }
   });
   $$('[data-out]').forEach(o => { const k = o.dataset.out; o.textContent = FORMAT[k] ? FORMAT[k](settings[k]) : settings[k]; });
+  updatePreview();
   $('#modeHint').textContent = {
     voice: 'Die Spracherkennung hört mit und hält genau das Wort an der Leselinie, das du gerade sprichst. Pausierst du, hält der Text an.',
     tempo: 'Misst über das Mikrofon dein Sprechtempo (Silben pro Sekunde) und passt die Geschwindigkeit an. Funktioniert ohne Internet.',
@@ -87,7 +88,26 @@ function updateWordCount() {
   const min = n / settings.wpm;
   $('#wordCount').textContent = `${n} Wörter · ca. ${Math.floor(min)}:${String(Math.round((min % 1) * 60)).padStart(2, '0')} Min.`;
 }
-scriptEl.addEventListener('input', () => { scriptText = scriptEl.value; localStorage.setItem('tp.script', scriptText); updateWordCount(); });
+scriptEl.addEventListener('input', () => { scriptText = scriptEl.value; localStorage.setItem('tp.script', scriptText); updateWordCount(); updatePreview(); });
+
+/* Live-Vorschau: zeigt Schriftgröße und Zeilenbreite sofort */
+function updatePreview() {
+  const el = $('#previewText'); if (!el) return;
+  const words = scriptEl.value.trim().split(/\s+/).slice(0, 80).join(' ');
+  if (el.textContent !== words) el.textContent = words;
+  // Verkleinertes Abbild des Prompter-Bildschirms: gleiche Zeilenumbrüche wie im echten Prompter
+  const box = $('#preview');
+  box.style.aspectRatio = `${window.innerWidth} / ${window.innerHeight}`;
+  const scale = box.clientWidth / window.innerWidth || 0.4;
+  const fs = settings.fontSize * scale;
+  el.style.fontSize = fs + 'px';
+  el.style.padding = `0 ${18 * scale}px`;
+  el.style.maxWidth = window.innerWidth >= 760 ? settings.lineWidth + '%' : '100%';
+  el.style.transform = settings.mirror ? 'scaleX(-1)' : '';
+  const lineY = box.clientHeight * settings.readPos / 100;
+  el.style.paddingTop = Math.max(0, lineY - fs * 1.35 / 2) + 'px';
+  $('#previewLine').style.top = lineY + 'px';
+}
 
 /* ------------------------------------------------------------------ */
 /* Text-Rendering & Positionen                                         */
@@ -727,7 +747,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === '-') setSetting('fontSize', Math.max(18, settings.fontSize - 2));
 });
 
-window.addEventListener('resize', () => { const keep = eng.pos; applyTextStyle(); eng.pos = keep; });
+window.addEventListener('resize', () => { const keep = eng.pos; applyTextStyle(); eng.pos = keep; updatePreview(); });
 
 async function requestWakeLock() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
