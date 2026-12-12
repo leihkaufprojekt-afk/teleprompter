@@ -1,0 +1,776 @@
+/* Teleprompter – Kamera, Sprechtempo-Steuerung, Sprachbefehle.
+   Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+/* ------------------------------------------------------------------ */
+/* Einstellungen                                                       */
+/* ------------------------------------------------------------------ */
+const DEFAULTS = {
+  fontSize: 44, lineWidth: 80, countdown: 3, mode: 'voice', wpm: 130,
+  readPos: 33, dim: 55, camera: 'user', voiceCmd: true, mirror: false,
+};
+const SAMPLE = `Hallo und herzlich willkommen!
+
+Das ist dein neuer Teleprompter. Füge hier einfach dein eigenes Skript ein. Der Text läuft automatisch mit, während du sprichst.
+
+Sprichst du schneller, läuft auch der Text schneller. Machst du eine Pause, wartet der Text auf dich.
+
+Mit dem Sprachbefehl „Aufnahme starten“ beginnt der Countdown, und mit „Aufnahme beenden“ stoppst du die Aufnahme wieder.
+
+Viel Erfolg beim Dreh!`;
+
+if (window.innerWidth < 600) DEFAULTS.fontSize = 34; // kleinere Startschrift auf dem Handy
+let settings = { ...DEFAULTS, ...safeJSON(localStorage.getItem('tp.settings')) };
+let scriptText = localStorage.getItem('tp.script') ?? SAMPLE;
+
+function safeJSON(s) { try { return JSON.parse(s) || {}; } catch { return {}; } }
+function saveSettings() { localStorage.setItem('tp.settings', JSON.stringify(settings)); }
+
+const FORMAT = {
+  fontSize: v => `${v} px`, lineWidth: v => `${v} %`, wpm: v => `${v} Wörter/Min.`,
+  readPos: v => `${v} %`, dim: v => `${v} %`,
+};
+
+function setSetting(key, value) {
+  settings[key] = value;
+  saveSettings();
+  syncSettingsUI();
+  applySettings(key);
+}
+
+function syncSettingsUI() {
+  $$('[data-setting]').forEach(el => {
+    const k = el.dataset.setting;
+    if (el.classList.contains('seg')) {
+      $$('button', el).forEach(b => b.classList.toggle('on', String(settings[k]) === b.dataset.value));
+    } else if (el.type === 'checkbox') {
+      el.checked = !!settings[k];
+    } else if (document.activeElement !== el) {
+      el.value = settings[k];
+    }
+  });
+  $$('[data-out]').forEach(o => { const k = o.dataset.out; o.textContent = FORMAT[k] ? FORMAT[k](settings[k]) : settings[k]; });
+  $('#modeHint').textContent = {
+    voice: 'Die Spracherkennung hört mit und hält genau das Wort an der Leselinie, das du gerade sprichst. Pausierst du, hält der Text an.',
+    tempo: 'Misst über das Mikrofon dein Sprechtempo (Silben pro Sekunde) und passt die Geschwindigkeit an. Funktioniert ohne Internet.',
+    manual: 'Text läuft mit dem eingestellten Grundtempo. Leertaste/Pause-Knopf hält an.',
+  }[settings.mode];
+}
+
+function bindSettings() {
+  $$('[data-setting]').forEach(el => {
+    const k = el.dataset.setting;
+    if (el.classList.contains('seg')) {
+      el.addEventListener('click', e => {
+        const b = e.target.closest('button'); if (!b) return;
+        const v = b.dataset.value;
+        setSetting(k, isNaN(+v) ? v : +v);
+      });
+    } else if (el.type === 'checkbox') {
+      el.addEventListener('change', () => setSetting(k, el.checked));
+    } else {
+      el.addEventListener('input', () => setSetting(k, +el.value));
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Editor                                                              */
+/* ------------------------------------------------------------------ */
+const scriptEl = $('#script');
+scriptEl.value = scriptText;
+function updateWordCount() {
+  const n = (scriptEl.value.match(/\S+/g) || []).length;
+  const min = n / settings.wpm;
+  $('#wordCount').textContent = `${n} Wörter · ca. ${Math.floor(min)}:${String(Math.round((min % 1) * 60)).padStart(2, '0')} Min.`;
+}
+scriptEl.addEventListener('input', () => { scriptText = scriptEl.value; localStorage.setItem('tp.script', scriptText); updateWordCount(); });
+
+/* ------------------------------------------------------------------ */
+/* Text-Rendering & Positionen                                         */
+/* ------------------------------------------------------------------ */
+const textEl = $('#text');
+const viewport = $('#viewport');
+let wordEls = [];      // <span> pro Wort
+let wordNorm = [];     // normalisierte Wörter
+let wordY = [];        // y-Position (px) jedes Wortes, innerhalb der Zeile interpoliert
+let comp = [];         // Indizes der "sprechbaren" Wörter (nicht leer nach Normalisierung)
+let compOf = [];       // Wort-Index -> Index in comp (nächstes sprechbares)
+let lineH = 60;
+let syllablesPerWord = 2;
+
+function normalize(w) {
+  return w.toLowerCase().replace(/ß/g, 'ss').replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function renderScript() {
+  textEl.innerHTML = '';
+  wordEls = []; wordNorm = [];
+  const paras = scriptText.split(/\n+/).map(p => p.trim()).filter(Boolean);
+  for (const p of paras) {
+    const pe = document.createElement('p');
+    for (const w of p.split(/\s+/)) {
+      const s = document.createElement('span');
+      s.className = 'w'; s.textContent = w;
+      pe.append(s, ' ');
+      wordEls.push(s); wordNorm.push(normalize(w));
+    }
+    textEl.append(pe);
+  }
+  comp = []; compOf = new Array(wordNorm.length);
+  wordNorm.forEach((n, i) => { if (n) comp.push(i); });
+  let c = comp.length;
+  for (let i = wordNorm.length - 1; i >= 0; i--) { if (wordNorm[i]) c--; compOf[i] = c; }
+  const syl = (scriptText.toLowerCase().match(/[aeiouyäöü]+/g) || []).length;
+  syllablesPerWord = comp.length ? Math.max(1.2, Math.min(3.5, syl / comp.length)) : 2;
+  applyTextStyle();
+}
+
+function applyTextStyle() {
+  textEl.style.fontSize = settings.fontSize + 'px';
+  const wide = window.innerWidth >= 760;
+  textEl.style.maxWidth = wide ? settings.lineWidth + '%' : '100%';
+  textEl.classList.toggle('mirror', settings.mirror);
+  $('#dim').style.opacity = settings.dim / 100;
+  $('#readLine').style.top = settings.readPos + '%';
+  measure();
+}
+
+function measure() {
+  if (!wordEls.length) { wordY = []; return; }
+  lineH = settings.fontSize * 1.35;
+  // Wörter nach Zeilen gruppieren (gleicher offsetTop)
+  const tops = wordEls.map(e => e.offsetTop);
+  wordY = new Array(wordEls.length);
+  let start = 0;
+  for (let i = 1; i <= wordEls.length; i++) {
+    if (i === wordEls.length || Math.abs(tops[i] - tops[start]) > 2) {
+      const k = i - start;
+      for (let j = start; j < i; j++) wordY[j] = tops[start] + lineH * ((j - start) / k);
+      start = i;
+    }
+  }
+}
+
+function yAt(f) {
+  if (!wordY.length) return 0;
+  const n = wordY.length;
+  if (f <= 0) return wordY[0];
+  if (f >= n - 1) return wordY[n - 1];
+  const i = Math.floor(f), t = f - i;
+  return wordY[i] + (wordY[i + 1] - wordY[i]) * t;
+}
+function idxAtY(y) {
+  const n = wordY.length; if (!n) return 0;
+  if (y <= wordY[0]) return 0;
+  if (y >= wordY[n - 1]) return n - 1;
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (wordY[m] <= y) lo = m; else hi = m; }
+  const span = wordY[hi] - wordY[lo];
+  return lo + (span > 0 ? (y - wordY[lo]) / span : 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Scroll-Engine                                                       */
+/* ------------------------------------------------------------------ */
+const eng = {
+  pos: 0,           // aktuelle (geglättete) Wortposition an der Leselinie
+  running: false,   // Text läuft (während Aufnahme)
+  paused: false,
+  // Stimme folgen
+  spoken: 0,        // Wort-Index des nächsten zu sprechenden Wortes
+  predicted: 0,
+  lastAdvance: 0,
+  wps: 2.2,         // geschätzte Wörter pro Sekunde
+  history: [],      // [{t, idx}]
+  // Sprechtempo
+  tempoWps: 0,
+  dragging: false,
+};
+
+function effectiveMode() {
+  if (settings.mode === 'voice' && !speech.usable) return 'tempo';
+  return settings.mode;
+}
+
+let lastFrame = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  audio.tick(now);
+
+  const mode = effectiveMode();
+  const active = eng.running && !eng.paused && !eng.dragging;
+  const end = wordEls.length - 1;
+
+  if (active && mode === 'manual') {
+    eng.pos = Math.min(end, eng.pos + (settings.wpm / 60) * dt);
+  } else if (active && mode === 'tempo') {
+    eng.pos = Math.min(end, eng.pos + eng.tempoWps * dt);
+  } else if (active && mode === 'voice') {
+    const sinceAdv = (now - eng.lastAdvance) / 1000;
+    const talking = audio.voicedRecently(now, 350);
+    // zwischen zwei erkannten Wörtern flüssig weiterlaufen (Vorhersage), max. 3 Wörter voraus
+    if (talking && sinceAdv < 2.5) {
+      eng.predicted = Math.min(eng.spoken + 3, eng.predicted + eng.wps * dt);
+    }
+    eng.predicted = Math.max(eng.predicted, eng.spoken);
+    const k = 1 - Math.exp(-dt * 4.5);
+    eng.pos += (Math.min(end, eng.predicted) - eng.pos) * k;
+  }
+
+  render();
+  requestAnimationFrame(frame);
+}
+
+let lastHighlight = -1;
+function render() {
+  if (!$('#prompter').classList.contains('active')) return;
+  const readY = viewport.clientHeight * settings.readPos / 100;
+  const y = yAt(eng.pos);
+  const ty = readY - y - lineH / 2;
+  textEl.style.transform = `translateY(${ty}px)` + (settings.mirror ? ' scaleX(-1)' : '');
+
+  const cur = Math.floor(eng.pos + 0.001);
+  if (cur !== lastHighlight) highlight(cur);
+}
+function highlight(cur) {
+  const showDone = effectiveMode() === 'voice' && eng.running;
+  for (let i = 0; i < wordEls.length; i++) {
+    const e = wordEls[i];
+    const done = showDone && i < cur;
+    if (e.classList.contains('done') !== done) e.classList.toggle('done', done);
+    const next = showDone && i === cur;
+    if (e.classList.contains('next') !== next) e.classList.toggle('next', next);
+  }
+  lastHighlight = cur;
+}
+
+function resetPosition() {
+  eng.pos = 0; eng.spoken = 0; eng.predicted = 0; eng.history = []; eng.lastAdvance = 0;
+  eng.wps = settings.wpm / 60; eng.tempoWps = 0;
+  lastHighlight = -1;
+}
+
+/* Manuelles Verschieben per Wischen / Maus */
+(function bindDrag() {
+  let lastY = 0, id = null;
+  viewport.addEventListener('pointerdown', e => {
+    if ($('#panel') && !$('#panel').classList.contains('hidden')) { togglePanel(false); return; }
+    id = e.pointerId; lastY = e.clientY; eng.dragging = true; viewport.setPointerCapture(id);
+  });
+  viewport.addEventListener('pointermove', e => {
+    if (!eng.dragging || e.pointerId !== id) return;
+    const dy = e.clientY - lastY; lastY = e.clientY;
+    eng.pos = Math.max(0, idxAtY(yAt(eng.pos) - dy));
+  });
+  const up = e => {
+    if (!eng.dragging || e.pointerId !== id) return;
+    eng.dragging = false; id = null;
+    eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.history = [];
+  };
+  viewport.addEventListener('pointerup', up);
+  viewport.addEventListener('pointercancel', up);
+  viewport.addEventListener('wheel', e => {
+    e.preventDefault();
+    eng.pos = Math.max(0, idxAtY(yAt(eng.pos) + e.deltaY * 0.6));
+    eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos;
+  }, { passive: false });
+})();
+
+/* ------------------------------------------------------------------ */
+/* Audio-Analyse: Lautstärke, Sprachaktivität, Silbenrate              */
+/* ------------------------------------------------------------------ */
+const audio = {
+  ctx: null, analyser: null, buf: null,
+  env: 0, floor: 0.004, lastVoiced: 0, voicedSince: 0,
+  peaks: [], lastPeak: 0, valley: 1, rising: false, peakVal: 0,
+  init(stream) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!this.ctx) this.ctx = new AC();
+      this.ctx.resume?.();
+      const src = this.ctx.createMediaStreamSource(stream);
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 1024;
+      this.buf = new Float32Array(this.analyser.fftSize);
+      src.connect(this.analyser);
+    } catch (e) { console.warn('Audio-Analyse nicht möglich', e); }
+  },
+  voicedRecently(now, ms) { return now - this.lastVoiced < ms; },
+  tick(now) {
+    if (!this.analyser) return;
+    this.analyser.getFloatTimeDomainData(this.buf);
+    let sum = 0; for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
+    const rms = Math.sqrt(sum / this.buf.length);
+    // Hüllkurve & adaptiver Rauschpegel
+    this.env = this.env * 0.6 + rms * 0.4;
+    if (rms < this.floor) this.floor = this.floor * 0.9 + rms * 0.1;
+    else this.floor = Math.min(0.05, this.floor * 1.0015);
+    const thr = Math.max(0.008, this.floor * 2.8);
+    const voiced = this.env > thr;
+    if (voiced) { if (now - this.lastVoiced > 400) this.voicedSince = now; this.lastVoiced = now; }
+
+    // Silben-Erkennung: Spitzen in der Hüllkurve
+    if (this.env > this.peakVal) { this.peakVal = this.env; }
+    if (this.rising && this.env < this.peakVal * 0.7 && this.peakVal > thr * 1.3) {
+      if (now - this.lastPeak > 110) { this.peaks.push(now); this.lastPeak = now; }
+      this.rising = false; this.valley = this.env;
+    }
+    if (!this.rising) {
+      this.valley = Math.min(this.valley, this.env);
+      if (this.env > this.valley * 1.35 && this.env > thr) { this.rising = true; this.peakVal = this.env; }
+    }
+    while (this.peaks.length && now - this.peaks[0] > 3000) this.peaks.shift();
+
+    // Sprechtempo -> Wörter/Sekunde
+    const talkingFor = Math.min(3, (now - this.voicedSince) / 1000);
+    let target = 0;
+    if (voiced || now - this.lastVoiced < 450) {
+      const syllRate = talkingFor > 0.6 ? this.peaks.length / talkingFor : (settings.wpm / 60) * syllablesPerWord;
+      const base = settings.wpm / 60;
+      target = Math.max(base * 0.45, Math.min(base * 2.2, (syllRate / syllablesPerWord) * (base / 2.17)));
+      // Normierung: 2,17 W/s ≈ 130 W/Min. – das Grundtempo verschiebt die Kurve
+    }
+    const k = target > eng.tempoWps ? 0.12 : 0.05;
+    eng.tempoWps += (target - eng.tempoWps) * k;
+
+    $('#meter').style.width = Math.min(100, (rms / 0.12) * 100) + '%';
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* Spracherkennung: Stimme folgen + Sprachbefehle                      */
+/* ------------------------------------------------------------------ */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const speech = {
+  rec: null, want: false, usable: !!SR, cmdCooldown: 0, failures: 0,
+  start() {
+    if (!SR || !speech.usable) return;
+    this.want = true;
+    if (this.rec) return;
+    const r = new SR();
+    r.lang = 'de-DE'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
+    r.onresult = e => this.onResult(e);
+    r.onerror = e => {
+      console.warn('Spracherkennung:', e.error);
+      if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) {
+        this.failures++;
+        if (this.failures >= 2 || e.error !== 'audio-capture') {
+          this.usable = false; this.want = false;
+          toast('Spracherkennung nicht verfügbar – nutze das Sprechtempo über das Mikrofon.');
+          updateChips();
+        }
+      }
+    };
+    r.onend = () => {
+      this.rec = null;
+      if (this.want) setTimeout(() => this.want && this.start(), 200);
+    };
+    try { r.start(); this.rec = r; } catch (err) { console.warn(err); }
+  },
+  stop() { this.want = false; try { this.rec?.abort(); } catch {} this.rec = null; },
+  flush() { try { this.rec?.abort(); } catch {} }, // neue Sitzung -> alter Text vergessen
+
+  onResult(e) {
+    this.failures = 0;
+    let all = '';
+    for (let i = 0; i < e.results.length; i++) all += ' ' + e.results[i][0].transcript;
+    let latest = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) latest += ' ' + e.results[i][0].transcript;
+
+    // --- Sprachbefehle ---
+    const now = performance.now();
+    if (settings.voiceCmd && now > this.cmdCooldown) {
+      const t = ' ' + latest.toLowerCase().replace(/[^\p{L}\s]/gu, ' ') + ' ';
+      if (state === 'idle' && /aufnahme\s*(starten|start|beginnen)/.test(t)) {
+        this.cmdCooldown = now + 2500; startSequence(); return;
+      }
+      if (state === 'recording' && /aufnahme\s*(beenden|stoppen|stop|ende|beendet)/.test(t)) {
+        this.cmdCooldown = now + 2500; stopRecording(); return;
+      }
+    }
+
+    // --- Stimme folgen ---
+    if (state === 'recording' && !eng.paused && effectiveMode() === 'voice') {
+      const spoken = all.split(/\s+/).map(normalize).filter(Boolean).slice(-6);
+      matchSpoken(spoken);
+    }
+  },
+};
+
+/* Ähnlichkeit zweier Wörter (0..1) – toleriert kleine Erkennungsfehler */
+function sim(a, b) {
+  if (a === b) return 1;
+  if (!a || !b) return 0;
+  const min = Math.min(a.length, b.length);
+  if (min >= 4 && (a.startsWith(b) || b.startsWith(a))) return 0.85;
+  if (Math.max(a.length, b.length) < 4) return 0;
+  const d = lev(a, b);
+  const r = 1 - d / Math.max(a.length, b.length);
+  return r >= 0.7 ? r : 0;
+}
+function lev(a, b) {
+  const m = a.length, n = b.length; let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+
+/* Gesprochene Wörter im Skript finden und Position vorrücken */
+function matchSpoken(spoken) {
+  const k = spoken.length; if (!k || !comp.length) return;
+  const cp = compOf[Math.min(eng.spoken, compOf.length - 1)] ?? comp.length;
+  const last = spoken[k - 1];
+  let best = -1, bestScore = -1;
+  const from = Math.max(0, cp - 2), to = Math.min(comp.length - 1, cp + 40);
+  for (let j = from; j <= to; j++) {
+    const s0 = sim(last, wordNorm[comp[j]]);
+    if (s0 < 0.7) continue;
+    let score = s0, ptr = j - 1;
+    // vorherige gesprochene Wörter rückwärts im Skript suchen (Lücken erlaubt)
+    for (let t = k - 2; t >= 0 && ptr >= 0; t--) {
+      for (let q = ptr; q >= Math.max(0, ptr - 2); q--) {
+        if (sim(spoken[t], wordNorm[comp[q]]) >= 0.7) { score += 1; ptr = q - 1; break; }
+      }
+    }
+    const dist = j - cp;
+    const need = dist <= 3 ? (last.length >= 3 ? 0.7 : 1.7) : dist <= 12 ? 1.7 : 2.7;
+    if (score < need) continue;
+    const val = score - Math.abs(dist) * 0.03;
+    if (val > bestScore) { bestScore = val; best = j; }
+  }
+  if (best < 0) return;
+  const nextIdx = comp[best] + 1;
+  if (nextIdx > eng.spoken) advanceTo(nextIdx);
+}
+
+function advanceTo(idx) {
+  const now = performance.now();
+  eng.spoken = Math.min(idx, wordEls.length - 1);
+  eng.lastAdvance = now;
+  eng.history.push({ t: now, idx });
+  while (eng.history.length && now - eng.history[0].t > 6000) eng.history.shift();
+  if (eng.history.length >= 2) {
+    const a = eng.history[0], b = eng.history[eng.history.length - 1];
+    const dt = (b.t - a.t) / 1000;
+    if (dt > 1) {
+      const w = (b.idx - a.idx) / dt;
+      eng.wps = Math.max(0.8, Math.min(5, eng.wps * 0.6 + w * 0.4));
+    }
+  }
+  // Erkennung hängt immer etwas nach -> Vorhersage leicht nachziehen
+  eng.predicted = Math.max(eng.predicted, eng.spoken);
+}
+
+/* ------------------------------------------------------------------ */
+/* Kamera & Aufnahme                                                   */
+/* ------------------------------------------------------------------ */
+let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, lastBlob = null, lastName = '';
+let state = 'idle'; // idle | countdown | recording | done
+let wakeLock = null;
+
+async function startCamera() {
+  stopCamera();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: settings.camera, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (e) {
+    console.warn(e);
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); }
+    catch (e2) { toast('Kein Zugriff auf Kamera/Mikrofon. Bitte Berechtigung erlauben (HTTPS nötig).', 6000); return; }
+  }
+  const cam = $('#cam');
+  cam.srcObject = stream;
+  cam.classList.toggle('mirror', settings.camera === 'user');
+  cam.play().catch(() => {});
+  audio.init(stream);
+}
+function stopCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null;
+  audio.analyser = null;
+}
+
+function pickMime() {
+  const c = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  if (!window.MediaRecorder) return null;
+  return c.find(m => MediaRecorder.isTypeSupported?.(m)) || '';
+}
+
+function startSequence() {
+  if (state !== 'idle') return;
+  if (!stream) { toast('Kamera ist nicht bereit.'); return; }
+  togglePanel(false);
+  state = 'countdown';
+  updateChips();
+  speech.flush(); // "Aufnahme starten" nicht als Skripttext werten
+  let n = settings.countdown;
+  const box = $('#countdown'), span = $('span', box);
+  box.classList.remove('hidden');
+  const step = () => {
+    if (state !== 'countdown') { box.classList.add('hidden'); return; }
+    if (n <= 0) { box.classList.add('hidden'); beep(1320, 0.18); startRecording(); return; }
+    span.textContent = n; span.style.animation = 'none'; void span.offsetWidth; span.style.animation = '';
+    beep(n <= 3 ? 880 : 660, 0.07);
+    n--; setTimeout(step, 1000);
+  };
+  step();
+}
+
+function startRecording() {
+  const mime = pickMime();
+  if (mime === null) { toast('Aufnahme wird von diesem Browser nicht unterstützt.'); state = 'idle'; return; }
+  chunks = [];
+  try { recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined); }
+  catch { recorder = new MediaRecorder(stream); }
+  recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+  recorder.onstop = onRecordingStopped;
+  recorder.start(1000);
+  state = 'recording';
+  recStart = Date.now();
+  eng.running = true; eng.paused = false;
+  eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.lastAdvance = performance.now();
+  eng.wps = settings.wpm / 60; eng.history = [];
+  lastHighlight = -1;
+  $('#btnRec').classList.add('recording');
+  $('#recBadge').classList.remove('hidden');
+  recTimer = setInterval(() => {
+    const s = Math.floor((Date.now() - recStart) / 1000);
+    $('#recTime').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }, 250);
+  updateChips();
+}
+
+function stopRecording() {
+  if (state === 'countdown') { state = 'idle'; $('#countdown').classList.add('hidden'); updateChips(); return; }
+  if (state !== 'recording') return;
+  state = 'done';
+  eng.running = false;
+  clearInterval(recTimer);
+  $('#btnRec').classList.remove('recording');
+  $('#recBadge').classList.add('hidden');
+  beep(520, 0.15);
+  try { recorder.stop(); } catch { onRecordingStopped(); }
+  updateChips();
+}
+
+function onRecordingStopped() {
+  const type = recorder?.mimeType || chunks[0]?.type || 'video/webm';
+  lastBlob = new Blob(chunks, { type });
+  const ext = type.includes('mp4') ? 'mp4' : 'webm';
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  lastName = `teleprompter-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.${ext}`;
+  const url = URL.createObjectURL(lastBlob);
+  $('#playback').src = url;
+  const dl = $('#btnDownload'); dl.href = url; dl.download = lastName;
+  const file = new File([lastBlob], lastName, { type });
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  $('#result').classList.remove('hidden');
+
+  if (IS_MOBILE) {
+    // Handy: Browser dürfen nicht still in die Fotos-App schreiben – ein Tipp auf
+    // „In Fotos sichern“ öffnet das Teilen-Menü mit „Video sichern“.
+    $('#btnShare').classList.toggle('hidden', !canShare);
+    $('#btnDownload').textContent = canShare ? 'In Dateien laden' : 'Speichern';
+    setSaveStatus(canShare
+      ? (IS_IOS ? 'Tippe auf „In Fotos sichern“ und dann auf „Video sichern“ – das Video landet in deiner Mediathek.'
+                : 'Tippe auf „In Fotos sichern“ und wähle deine Galerie bzw. Google Fotos.')
+      : 'Tippe auf „Speichern“ – das Video landet im Download-Ordner und erscheint in der Galerie.', '');
+  } else {
+    $('#btnShare').classList.add('hidden');
+    $('#btnDownload').textContent = 'Nochmals herunterladen';
+    saveOnLaptop();
+  }
+}
+
+const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_MOBILE = IS_IOS || /Android|Mobile/i.test(navigator.userAgent);
+const IS_LOCAL = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+
+function setSaveStatus(text, cls) {
+  const el = $('#saveStatus'); el.textContent = text; el.className = 'save-status ' + (cls || '');
+}
+
+async function saveOnLaptop() {
+  if (IS_LOCAL) {
+    setSaveStatus('Speichere im Ordner TELEPROMPTER …');
+    try {
+      const res = await fetch('api/save?name=' + encodeURIComponent(lastName), {
+        method: 'POST', body: lastBlob, headers: { 'Content-Type': 'application/octet-stream' },
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error('save failed');
+      setSaveStatus(`✓ Gespeichert: TELEPROMPTER/Aufnahmen/${data.file}`, 'ok');
+      return;
+    } catch (e) { console.warn(e); }
+  }
+  // Fallback (App nicht über den lokalen Server gestartet): normaler Download
+  $('#btnDownload').click();
+  setSaveStatus('Lokaler Server nicht gefunden – das Video wurde in deinen Download-Ordner geladen. Starte die App mit „Teleprompter starten.command“, damit Aufnahmen direkt im Ordner TELEPROMPTER landen.', 'warn');
+}
+
+$('#btnShare').addEventListener('click', async () => {
+  const file = new File([lastBlob], lastName, { type: lastBlob.type });
+  try {
+    await navigator.share({ files: [file], title: 'Teleprompter-Aufnahme' });
+    setSaveStatus('✓ Geteilt / gesichert.', 'ok');
+  } catch {}
+});
+$('#btnAgain').addEventListener('click', () => {
+  $('#result').classList.add('hidden');
+  $('#playback').pause();
+  state = 'idle';
+  resetPosition();
+  updateChips();
+});
+
+/* ------------------------------------------------------------------ */
+/* UI-Steuerung                                                        */
+/* ------------------------------------------------------------------ */
+function show(id) {
+  $$('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+}
+
+async function openPrompter() {
+  scriptText = scriptEl.value;
+  if (!scriptText.trim()) { scriptEl.focus(); return; }
+  show('prompter');
+  renderScript();
+  resetPosition();
+  state = 'idle';
+  updateChips();
+  await startCamera();
+  audio.ctx?.resume?.();
+  if (settings.voiceCmd || settings.mode === 'voice') speech.start();
+  requestWakeLock();
+}
+
+function closePrompter() {
+  if (state === 'recording') stopRecording();
+  state = 'idle';
+  eng.running = false;
+  speech.stop();
+  stopCamera();
+  $('#result').classList.add('hidden');
+  togglePanel(false);
+  wakeLock?.release?.().catch(() => {}); wakeLock = null;
+  show('setup');
+}
+
+function updateChips() {
+  const mode = effectiveMode();
+  const label = { voice: '🎙 Stimme folgen', tempo: '〰 Sprechtempo', manual: '▶ Manuell' }[mode];
+  $('#modeChip').textContent = eng.paused ? '⏸ Pausiert' : label;
+  const hint = $('#hintCmd');
+  if (state === 'idle' && settings.voiceCmd && speech.usable) hint.textContent = 'Sag „Aufnahme starten“';
+  else if (state === 'recording' && settings.voiceCmd && speech.usable) hint.textContent = '';
+  else hint.textContent = '';
+  $('#btnPause').classList.toggle('on', eng.paused);
+}
+
+function togglePanel(force) {
+  const p = $('#panel');
+  const open = force ?? p.classList.contains('hidden');
+  p.classList.toggle('hidden', !open);
+  $('#btnPanel').classList.toggle('on', open);
+}
+
+function applySettings(key) {
+  if (['fontSize', 'lineWidth', 'mirror', 'dim', 'readPos'].includes(key)) {
+    const keep = eng.pos; applyTextStyle(); eng.pos = keep;
+  }
+  if (key === 'mode' || key === 'voiceCmd') {
+    if ($('#prompter').classList.contains('active')) {
+      if (settings.voiceCmd || settings.mode === 'voice') speech.start(); else speech.stop();
+    }
+    lastHighlight = -1;
+    updateChips();
+  }
+  if (key === 'camera' && $('#prompter').classList.contains('active') && state === 'idle') startCamera();
+  if (key === 'wpm') updateWordCount();
+}
+
+function togglePause() {
+  eng.paused = !eng.paused;
+  if (!eng.paused) { eng.spoken = Math.max(eng.spoken, Math.round(eng.pos)); eng.predicted = eng.pos; eng.lastAdvance = performance.now(); }
+  updateChips();
+}
+
+$('#btnStart').addEventListener('click', openPrompter);
+$('#btnBack').addEventListener('click', closePrompter);
+$('#btnPanel').addEventListener('click', () => togglePanel());
+$('#btnPause').addEventListener('click', togglePause);
+$('#btnTop').addEventListener('click', () => { resetPosition(); eng.lastAdvance = performance.now(); });
+$('#btnRec').addEventListener('click', () => {
+  audio.ctx?.resume?.();
+  if (state === 'idle') startSequence();
+  else stopRecording();
+});
+
+document.addEventListener('keydown', e => {
+  if (!$('#prompter').classList.contains('active') || e.target.matches('input, textarea')) return;
+  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  else if (e.key === 'r' || e.key === 'R') { state === 'idle' ? startSequence() : stopRecording(); }
+  else if (e.key === 'Escape') { $('#panel').classList.contains('hidden') ? closePrompter() : togglePanel(false); }
+  else if (e.key === 'ArrowUp') { eng.pos = Math.max(0, eng.pos - 3); eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; }
+  else if (e.key === 'ArrowDown') { eng.pos += 3; eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; }
+  else if (e.key === '+' || e.key === '=') setSetting('fontSize', Math.min(120, settings.fontSize + 2));
+  else if (e.key === '-') setSetting('fontSize', Math.max(18, settings.fontSize - 2));
+});
+
+window.addEventListener('resize', () => { const keep = eng.pos; applyTextStyle(); eng.pos = keep; });
+
+async function requestWakeLock() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && $('#prompter').classList.contains('active')) requestWakeLock();
+});
+
+let toastTimer;
+function toast(msg, ms = 3500) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+function beep(freq, dur) {
+  try {
+    const ctx = audio.ctx; if (!ctx) return;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = freq; g.gain.value = 0.0001;
+    o.connect(g); g.connect(ctx.destination);
+    const t = ctx.currentTime;
+    g.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.start(t); o.stop(t + dur + 0.02);
+  } catch {}
+}
+
+function supportNote() {
+  const notes = [];
+  if (!SR) notes.push('Dieser Browser hat keine Spracherkennung: „Stimme folgen“ und Sprachbefehle fallen auf das Sprechtempo über das Mikrofon zurück. Am besten funktionieren Chrome, Edge oder Safari.');
+  if (!window.MediaRecorder) notes.push('Videoaufnahme wird hier nicht unterstützt.');
+  if (!window.isSecureContext) notes.push('Kamera und Mikrofon brauchen eine HTTPS-Adresse.');
+  notes.push('Tipp: Über „Teilen → Zum Home-Bildschirm“ (iPhone) bzw. „App installieren“ (Android/Chrome) legst du die App aufs Handy.');
+  $('#support').textContent = notes.join(' ');
+}
+
+/* ------------------------------------------------------------------ */
+bindSettings();
+syncSettingsUI();
+updateWordCount();
+supportNote();
+requestAnimationFrame(frame);
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

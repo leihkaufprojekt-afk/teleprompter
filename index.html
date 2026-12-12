@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0b0d12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Prompter">
+  <title>Teleprompter</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ============ EDITOR / EINSTELLUNGEN ============ -->
+<main id="setup" class="screen active">
+  <header class="top">
+    <div class="brand"><span class="dot"></span> Teleprompter</div>
+    <button id="btnStart" class="btn primary">Prompter öffnen ▸</button>
+  </header>
+
+  <div class="layout">
+    <section class="card script-card">
+      <div class="card-head">
+        <h2>Skript</h2>
+        <span id="wordCount" class="muted"></span>
+      </div>
+      <textarea id="script" spellcheck="true" placeholder="Hier dein Skript einfügen …"></textarea>
+    </section>
+
+    <section class="card settings">
+      <h2>Einstellungen</h2>
+
+      <div class="field">
+        <label>Schriftgröße <output data-out="fontSize"></output></label>
+        <input type="range" min="18" max="120" step="1" data-setting="fontSize">
+      </div>
+
+      <div class="field desktop-only">
+        <label>Zeilenbreite <output data-out="lineWidth"></output></label>
+        <input type="range" min="30" max="100" step="1" data-setting="lineWidth">
+      </div>
+
+      <div class="field">
+        <label>Countdown zum Einzählen</label>
+        <div class="seg" data-setting="countdown">
+          <button data-value="3">3 s</button>
+          <button data-value="5">5 s</button>
+          <button data-value="10">10 s</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Tempo-Steuerung</label>
+        <div class="seg" data-setting="mode">
+          <button data-value="voice">Stimme folgen</button>
+          <button data-value="tempo">Sprechtempo</button>
+          <button data-value="manual">Manuell</button>
+        </div>
+        <p class="hint" id="modeHint"></p>
+      </div>
+
+      <div class="field">
+        <label>Grundtempo <output data-out="wpm"></output></label>
+        <input type="range" min="60" max="220" step="5" data-setting="wpm">
+      </div>
+
+      <div class="field">
+        <label>Leselinie (Höhe) <output data-out="readPos"></output></label>
+        <input type="range" min="15" max="60" step="1" data-setting="readPos">
+      </div>
+
+      <div class="field">
+        <label>Kamerabild abdunkeln <output data-out="dim"></output></label>
+        <input type="range" min="0" max="90" step="5" data-setting="dim">
+      </div>
+
+      <div class="field">
+        <label>Kamera</label>
+        <div class="seg" data-setting="camera">
+          <button data-value="user">Vorne (Selfie)</button>
+          <button data-value="environment">Hinten</button>
+        </div>
+      </div>
+
+      <div class="field toggles">
+        <label class="switch"><input type="checkbox" data-setting="voiceCmd"><span></span> Sprachbefehle („Aufnahme starten“ / „Aufnahme beenden“)</label>
+        <label class="switch"><input type="checkbox" data-setting="mirror"><span></span> Text spiegeln (für Spiegel-Prompter)</label>
+      </div>
+
+      <p id="support" class="hint support"></p>
+    </section>
+  </div>
+</main>
+
+<!-- ============ PROMPTER ============ -->
+<main id="prompter" class="screen">
+  <video id="cam" playsinline muted autoplay></video>
+  <div id="dim"></div>
+
+  <div id="viewport">
+    <div id="text"></div>
+  </div>
+  <div id="readLine"><span></span></div>
+
+  <div class="bar top-bar">
+    <button id="btnBack" class="icon-btn" title="Zurück (Esc)">‹</button>
+    <div class="status">
+      <span id="recBadge" class="rec-badge hidden"><i></i><b id="recTime">00:00</b></span>
+      <span id="modeChip" class="chip"></span>
+      <span class="meter"><i id="meter"></i></span>
+    </div>
+    <button id="btnPanel" class="icon-btn" title="Einstellungen">⚙︎</button>
+  </div>
+
+  <div id="hintCmd" class="cmd-hint"></div>
+
+  <div id="panel" class="panel hidden">
+    <div class="field">
+      <label>Schriftgröße <output data-out="fontSize"></output></label>
+      <input type="range" min="18" max="120" step="1" data-setting="fontSize">
+    </div>
+    <div class="field desktop-only">
+      <label>Zeilenbreite <output data-out="lineWidth"></output></label>
+      <input type="range" min="30" max="100" step="1" data-setting="lineWidth">
+    </div>
+    <div class="field">
+      <label>Grundtempo <output data-out="wpm"></output></label>
+      <input type="range" min="60" max="220" step="5" data-setting="wpm">
+    </div>
+    <div class="field">
+      <label>Countdown</label>
+      <div class="seg" data-setting="countdown">
+        <button data-value="3">3 s</button><button data-value="5">5 s</button><button data-value="10">10 s</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Tempo-Steuerung</label>
+      <div class="seg" data-setting="mode">
+        <button data-value="voice">Stimme</button><button data-value="tempo">Tempo</button><button data-value="manual">Manuell</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="bar bottom-bar">
+    <button id="btnTop" class="icon-btn" title="Zum Anfang">⤒</button>
+    <button id="btnRec" class="rec-btn" title="Aufnahme starten/beenden (R)"><span></span></button>
+    <button id="btnPause" class="icon-btn" title="Pause (Leertaste)">❚❚</button>
+  </div>
+
+  <div id="countdown" class="countdown hidden"><span></span></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <div id="result" class="sheet hidden">
+    <div class="sheet-inner">
+      <h2>Aufnahme fertig</h2>
+      <p id="saveStatus" class="save-status"></p>
+      <video id="playback" controls playsinline></video>
+      <div class="sheet-actions">
+        <button id="btnShare" class="btn primary">In Fotos sichern</button>
+        <a id="btnDownload" class="btn" download>Herunterladen</a>
+        <button id="btnAgain" class="btn ghost">Neue Aufnahme</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
