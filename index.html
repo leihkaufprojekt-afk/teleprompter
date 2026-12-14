@@ -46,8 +46,19 @@
       </div>
 
       <div class="field desktop-only">
-        <label>Zeilenbreite <output data-out="lineWidth"></output></label>
-        <input type="range" min="30" max="100" step="1" data-setting="lineWidth">
+        <label>Textbreite <output data-out="lineWidth"></output></label>
+        <input type="range" min="20" max="100" step="1" data-setting="lineWidth">
+      </div>
+
+      <div class="field desktop-only">
+        <label>Textposition <output data-out="textX"></output></label>
+        <div class="seg" data-setting="textX">
+          <button data-value="0">◧ Links</button>
+          <button data-value="50">Mitte</button>
+          <button data-value="100">Rechts ◨</button>
+        </div>
+        <input type="range" min="0" max="100" step="1" data-setting="textX" class="seg-slider">
+        <p class="hint">Schiebt die Textspalte nach links oder rechts. Wirkt, wenn die Textbreite unter 100 % liegt. Im Prompter auch mit ← / →.</p>
       </div>
 
       <div class="field">
@@ -130,8 +141,15 @@
       <input type="range" min="18" max="120" step="1" data-setting="fontSize">
     </div>
     <div class="field desktop-only">
-      <label>Zeilenbreite <output data-out="lineWidth"></output></label>
-      <input type="range" min="30" max="100" step="1" data-setting="lineWidth">
+      <label>Textbreite <output data-out="lineWidth"></output></label>
+      <input type="range" min="20" max="100" step="1" data-setting="lineWidth">
+    </div>
+    <div class="field desktop-only">
+      <label>Textposition <output data-out="textX"></output></label>
+      <div class="seg" data-setting="textX">
+        <button data-value="0">◧ Links</button><button data-value="50">Mitte</button><button data-value="100">Rechts ◨</button>
+      </div>
+      <input type="range" min="0" max="100" step="1" data-setting="textX" class="seg-slider">
     </div>
     <div class="field">
       <label>Grundtempo <output data-out="wpm"></output></label>

@@ -10,7 +10,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 /* ------------------------------------------------------------------ */
 const DEFAULTS = {
   fontSize: 44, lineWidth: 80, countdown: 3, mode: 'voice', wpm: 130,
-  readPos: 33, dim: 55, camera: 'user', voiceCmd: true, mirror: false,
+  readPos: 33, dim: 55, camera: 'user', voiceCmd: true, mirror: false, textX: 50,
 };
 const SAMPLE = `Hallo und herzlich willkommen!
 
@@ -32,7 +32,17 @@ function saveSettings() { localStorage.setItem('tp.settings', JSON.stringify(set
 const FORMAT = {
   fontSize: v => `${v} px`, lineWidth: v => `${v} %`, wpm: v => `${v} Wörter/Min.`,
   readPos: v => `${v} %`, dim: v => `${v} %`,
+  textX: v => v <= 2 ? 'ganz links' : v >= 98 ? 'ganz rechts' : v === 50 ? 'Mitte' : v < 50 ? `${50 - v} % links` : `${v - 50} % rechts`,
 };
+
+/* Textspalte: Breite + waagerechte Lage (0 = ganz links, 100 = ganz rechts) */
+function placeColumn(el) {
+  const wide = window.innerWidth >= 760;
+  const w = wide ? settings.lineWidth : 100;
+  el.style.width = w + '%';
+  el.style.maxWidth = '';
+  el.style.marginLeft = ((100 - w) * (wide ? settings.textX : 50) / 100) + '%';
+}
 
 function setSetting(key, value) {
   settings[key] = value;
@@ -102,7 +112,7 @@ function updatePreview() {
   const fs = settings.fontSize * scale;
   el.style.fontSize = fs + 'px';
   el.style.padding = `0 ${18 * scale}px`;
-  el.style.maxWidth = window.innerWidth >= 760 ? settings.lineWidth + '%' : '100%';
+  placeColumn(el);
   el.style.transform = settings.mirror ? 'scaleX(-1)' : '';
   const lineY = box.clientHeight * settings.readPos / 100;
   el.style.paddingTop = Math.max(0, lineY - fs * 1.35 / 2) + 'px';
@@ -151,8 +161,7 @@ function renderScript() {
 
 function applyTextStyle() {
   textEl.style.fontSize = settings.fontSize + 'px';
-  const wide = window.innerWidth >= 760;
-  textEl.style.maxWidth = wide ? settings.lineWidth + '%' : '100%';
+  placeColumn(textEl);
   textEl.classList.toggle('mirror', settings.mirror);
   $('#dim').style.opacity = settings.dim / 100;
   $('#readLine').style.top = settings.readPos + '%';
@@ -705,7 +714,7 @@ function togglePanel(force) {
 }
 
 function applySettings(key) {
-  if (['fontSize', 'lineWidth', 'mirror', 'dim', 'readPos'].includes(key)) {
+  if (['fontSize', 'lineWidth', 'textX', 'mirror', 'dim', 'readPos'].includes(key)) {
     const keep = eng.pos; applyTextStyle(); eng.pos = keep;
   }
   if (key === 'mode' || key === 'voiceCmd') {
@@ -743,6 +752,8 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Escape') { $('#panel').classList.contains('hidden') ? closePrompter() : togglePanel(false); }
   else if (e.key === 'ArrowUp') { eng.pos = Math.max(0, eng.pos - 3); eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; }
   else if (e.key === 'ArrowDown') { eng.pos += 3; eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); setSetting('textX', Math.max(0, settings.textX - 5)); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); setSetting('textX', Math.min(100, settings.textX + 5)); }
   else if (e.key === '+' || e.key === '=') setSetting('fontSize', Math.min(120, settings.fontSize + 2));
   else if (e.key === '-') setSetting('fontSize', Math.max(18, settings.fontSize - 2));
 });
