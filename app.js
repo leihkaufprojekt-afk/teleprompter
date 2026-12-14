@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '7'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '8'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -299,20 +299,75 @@ function resetPosition() {
 }
 
 /* Manuelles Verschieben per Wischen / Maus */
+/* Fingerbedienung im Prompter:
+   - hoch/runter wischen  -> Text scrollen
+   - seitlich ziehen      -> Textspalte nach links/rechts verschieben
+   - zwei Finger auf/zu   -> Textspalte breiter/schmaler */
 (function bindDrag() {
-  let lastY = 0, id = null;
+  const pts = new Map();          // aktive Finger: id -> {x, y}
+  let axis = null;                // null (noch offen) | 'y' | 'x' | 'pinch'
+  let startX = 0, startY = 0, lastY = 0, startLeft = 0, pinchDist = 0, pinchWidth = 0, hinted = false;
+
+  const canPlace = () => window.innerWidth >= 760 || window.innerWidth > window.innerHeight;
+  const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const colPx = () => viewport.clientWidth * settings.lineWidth / 100;
+  const freePx = () => viewport.clientWidth - colPx();
+
   viewport.addEventListener('pointerdown', e => {
     if ($('#panel') && !$('#panel').classList.contains('hidden')) { togglePanel(false); return; }
-    id = e.pointerId; lastY = e.clientY; eng.dragging = true; viewport.setPointerCapture(id);
+    try { viewport.setPointerCapture(e.pointerId); } catch {}
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) {
+      axis = null; startX = e.clientX; startY = lastY = e.clientY;
+      eng.dragging = true;
+    } else if (pts.size === 2 && canPlace()) {
+      axis = 'pinch'; pinchDist = dist(); pinchWidth = settings.lineWidth;
+      textEl.classList.add('moving');
+    }
   });
+
   viewport.addEventListener('pointermove', e => {
-    if (!eng.dragging || e.pointerId !== id) return;
-    const dy = e.clientY - lastY; lastY = e.clientY;
-    eng.pos = Math.max(0, idxAtY(yAt(eng.pos) - dy));
+    const p = pts.get(e.pointerId); if (!p) return;
+    p.x = e.clientX; p.y = e.clientY;
+
+    if (axis === 'pinch') {
+      if (pts.size < 2 || pinchDist < 10) return;
+      const w = Math.round(Math.max(20, Math.min(100, pinchWidth * dist() / pinchDist)));
+      if (w !== settings.lineWidth) setSetting('lineWidth', w);
+      return;
+    }
+    if (pts.size !== 1) return;
+
+    if (!axis) {
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      if (Math.hypot(dx, dy) < 10) return;
+      axis = Math.abs(dx) > Math.abs(dy) * 1.2 && canPlace() ? 'x' : 'y';
+      if (axis === 'x') {
+        startLeft = freePx() * settings.textX / 100;
+        textEl.classList.add('moving');
+        if (settings.lineWidth >= 100 && !hinted) {
+          hinted = true;
+          toast('Text ist volle Breite – erst mit zwei Fingern zusammenziehen, dann seitlich schieben.', 4000);
+        }
+      }
+    }
+    if (axis === 'y') {
+      const dy = e.clientY - lastY; lastY = e.clientY;
+      eng.pos = Math.max(0, idxAtY(yAt(eng.pos) - dy));
+    } else if (axis === 'x') {
+      const free = freePx(); if (free < 1) return;
+      const dx = (e.clientX - startX) * (settings.mirror ? -1 : 1);
+      const x = Math.round(Math.max(0, Math.min(100, (startLeft + dx) / free * 100)));
+      if (x !== settings.textX) setSetting('textX', x);
+    }
   });
+
   const up = e => {
-    if (!eng.dragging || e.pointerId !== id) return;
-    eng.dragging = false; id = null;
+    if (!pts.delete(e.pointerId)) return;
+    if (axis === 'pinch' && pts.size === 1) { axis = 'done'; return; } // zweiter Finger noch drauf: nichts mehr tun
+    if (pts.size) return;
+    textEl.classList.remove('moving');
+    eng.dragging = false; axis = null;
     eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.history = [];
   };
   viewport.addEventListener('pointerup', up);

@@ -94,6 +94,7 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
   text-shadow: 0 2px 8px rgba(0,0,0,.7); padding: 0 18px 80vh; }
 #text.mirror { transform-origin: center; }
 #text p { margin: 0 0 .7em; }
+#text.moving { outline: 2px dashed rgba(79,140,255,.8); outline-offset: 6px; border-radius: 6px; }
 #text .w { transition: color .25s, opacity .25s; }
 #text .w.done { opacity: .38; }
 #text .w.next { color: #ffd84d; }
