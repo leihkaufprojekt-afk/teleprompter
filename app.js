@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '8'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '9'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -586,6 +586,8 @@ async function startCamera() {
     try { stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); }
     catch (e2) { toast('Kein Zugriff auf Kamera/Mikrofon. Bitte Berechtigung erlauben (HTTPS nötig).', 6000); return; }
   }
+  // App wurde inzwischen verlassen: gleich wieder freigeben
+  if (document.hidden || !$('#prompter').classList.contains('active')) { stopCamera(); return; }
   const cam = $('#cam');
   cam.srcObject = stream;
   cam.classList.toggle('mirror', settings.camera === 'user');
@@ -596,6 +598,7 @@ function stopCamera() {
   stream?.getTracks().forEach(t => t.stop());
   stream = null;
   audio.analyser = null;
+  const cam = $('#cam'); if (cam) cam.srcObject = null;
 }
 
 function pickMime() {
@@ -832,9 +835,29 @@ window.addEventListener('resize', () => { const keep = eng.pos; applyTextStyle()
 async function requestWakeLock() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
 }
+/* App verlassen (Home-Bildschirm, andere App, Bildschirm aus): Kamera und
+   Mikrofon sofort freigeben – sonst zeigt das iPhone weiter die orange
+   Mikrofon-Anzeige. Beim Zurückkehren wird alles wieder eingeschaltet. */
+function releaseDevices() {
+  if (!$('#prompter').classList.contains('active')) return;
+  if (state === 'recording' || state === 'countdown') stopRecording();
+  speech.stop();
+  stopCamera();
+  audio.ctx?.suspend?.().catch?.(() => {});
+  wakeLock?.release?.().catch(() => {}); wakeLock = null;
+}
+async function resumeDevices() {
+  if (!$('#prompter').classList.contains('active') || stream) return;
+  await startCamera();
+  audio.ctx?.resume?.();
+  if (settings.voiceCmd || settings.mode === 'voice') speech.start();
+  requestWakeLock();
+}
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && $('#prompter').classList.contains('active')) requestWakeLock();
+  if (document.visibilityState === 'hidden') releaseDevices(); else resumeDevices();
 });
+window.addEventListener('pagehide', releaseDevices);
+window.addEventListener('pageshow', e => { if (e.persisted) resumeDevices(); });
 
 let toastTimer;
 function toast(msg, ms = 3500) {
