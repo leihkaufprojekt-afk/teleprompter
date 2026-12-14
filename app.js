@@ -43,7 +43,7 @@ function readLineY(h, fontPx) {
 
 /* Textspalte: Breite + waagerechte Lage (0 = ganz links, 100 = ganz rechts) */
 function placeColumn(el) {
-  const wide = window.innerWidth >= 760;
+  const wide = window.innerWidth >= 760 || window.innerWidth > window.innerHeight; // Laptop oder Handy quer
   const w = wide ? settings.lineWidth : 100;
   el.style.width = w + '%';
   el.style.maxWidth = '';

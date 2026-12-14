@@ -75,7 +75,10 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 
 /* Zeilenbreite nur auf großen Bildschirmen (Laptop/Desktop) */
 .desktop-only { display: none; }
-@media (min-width: 760px) { .desktop-only { display: block; } }
+/* …und auf dem Handy im Querformat */
+@media (min-width: 760px), (orientation: landscape) { .desktop-only { display: block; } }
+.portrait-only { display: none; }
+@media (max-width: 759px) and (orientation: portrait) { .portrait-only { display: block; } }
 
 /* ---------- Prompter ---------- */
 #prompter { position: fixed; inset: 0; overflow: hidden; background: #000; user-select: none; -webkit-user-select: none; }
@@ -124,6 +127,7 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .cmd-hint:empty { display: none; }
 
 .panel { position: absolute; right: 12px; top: calc(var(--safe-t) + 66px); z-index: 6; width: min(340px, calc(100% - 24px));
+  max-height: calc(100% - var(--safe-t) - 66px - var(--safe-b) - 100px); overflow-y: auto; -webkit-overflow-scrolling: touch;
   background: rgba(21,25,34,.94); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 16px 2px; backdrop-filter: blur(10px); }
 
 .countdown { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; background: rgba(0,0,0,.35); pointer-events: none; }
