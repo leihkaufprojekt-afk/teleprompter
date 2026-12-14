@@ -2,6 +2,8 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
+const APP_VERSION = '7'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -812,6 +814,7 @@ bindSettings();
 syncSettingsUI();
 updateWordCount();
 supportNote();
+$('#appVersion').textContent = 'v' + APP_VERSION;
 requestAnimationFrame(frame);
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
