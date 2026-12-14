@@ -35,6 +35,12 @@ const FORMAT = {
   textX: v => v <= 2 ? 'ganz links' : v >= 98 ? 'ganz rechts' : v === 50 ? 'Mitte' : v < 50 ? `${50 - v} % links` : `${v - 50} % rechts`,
 };
 
+/* Höhe der Leselinie in px: bei 0 % sitzt die aktuelle Zeile ganz oben am Rand,
+   ohne angeschnitten zu werden */
+function readLineY(h, fontPx) {
+  return Math.max(h * settings.readPos / 100, fontPx * 1.35 * 0.55);
+}
+
 /* Textspalte: Breite + waagerechte Lage (0 = ganz links, 100 = ganz rechts) */
 function placeColumn(el) {
   const wide = window.innerWidth >= 760;
@@ -114,7 +120,7 @@ function updatePreview() {
   el.style.padding = `0 ${18 * scale}px`;
   placeColumn(el);
   el.style.transform = settings.mirror ? 'scaleX(-1)' : '';
-  const lineY = box.clientHeight * settings.readPos / 100;
+  const lineY = readLineY(box.clientHeight, fs);
   el.style.paddingTop = Math.max(0, lineY - fs * 1.35 / 2) + 'px';
   $('#previewLine').style.top = lineY + 'px';
 }
@@ -164,7 +170,13 @@ function applyTextStyle() {
   placeColumn(textEl);
   textEl.classList.toggle('mirror', settings.mirror);
   $('#dim').style.opacity = settings.dim / 100;
-  $('#readLine').style.top = settings.readPos + '%';
+  const h = viewport.clientHeight || window.innerHeight;
+  const readY = readLineY(h, settings.fontSize);
+  $('#readLine').style.top = readY + 'px';
+  // obere Ausblendung endet immer über der aktuellen Zeile
+  const fade = Math.max(0, Math.min(h * 0.14, readY - settings.fontSize * 1.35 * 0.7));
+  viewport.style.setProperty('--fadeTop', fade + 'px');
+  $('#prompter').classList.toggle('line-top', readY < 90);
   measure();
 }
 
@@ -258,7 +270,7 @@ function frame(now) {
 let lastHighlight = -1;
 function render() {
   if (!$('#prompter').classList.contains('active')) return;
-  const readY = viewport.clientHeight * settings.readPos / 100;
+  const readY = readLineY(viewport.clientHeight, settings.fontSize);
   const y = yAt(eng.pos);
   const ty = readY - y - lineH / 2;
   textEl.style.transform = `translateY(${ty}px)` + (settings.mirror ? ' scaleX(-1)' : '');

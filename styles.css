@@ -85,8 +85,8 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 #dim { position: absolute; inset: 0; background: #000; opacity: .55; pointer-events: none; }
 
 #viewport { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 82%, transparent 100%);
-          mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 82%, transparent 100%); }
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fadeTop, 14%), #000 82%, transparent 100%);
+          mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fadeTop, 14%), #000 82%, transparent 100%); }
 #text { position: relative; margin: 0; will-change: transform; font-weight: 600; line-height: 1.35;
   text-shadow: 0 2px 8px rgba(0,0,0,.7); padding: 0 18px 80vh; }
 #text.mirror { transform-origin: center; }
@@ -101,6 +101,9 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 
 .bar { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; z-index: 5; }
 .top-bar { top: 0; padding-top: calc(var(--safe-t) + 10px); background: linear-gradient(#000a, transparent); }
+/* Leselinie ganz oben: Knopfleiste tritt zurück, damit sie den Text nicht verdeckt */
+#prompter.line-top .top-bar { background: none; opacity: .3; transition: opacity .2s; }
+#prompter.line-top .top-bar:hover { opacity: 1; }
 .bottom-bar { bottom: 0; padding-bottom: calc(var(--safe-b) + 16px); background: linear-gradient(transparent, #000a); justify-content: space-evenly; }
 .icon-btn { width: 46px; height: 46px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); font-size: 22px; display: grid; place-items: center; }
 .icon-btn.on { background: var(--accent); }
