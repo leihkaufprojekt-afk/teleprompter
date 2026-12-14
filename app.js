@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '9'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '10'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -139,6 +139,13 @@ let comp = [];         // Indizes der "sprechbaren" Wörter (nicht leer nach Nor
 let compOf = [];       // Wort-Index -> Index in comp (nächstes sprechbares)
 let lineH = 60;
 let syllablesPerWord = 2;
+let stops = [];        // Wort-Indizes der Stopp-Marken („Markus Beispiel“)
+
+/* Stopp-Phrase: Steht „Markus Beispiel“ im Skript, hält der Text dort an.
+   Weiter geht es, wenn du „Markus Beispiel Ende“ sagst (oder ❚❚ tippst). */
+const STOP_LABEL = 'Markus Beispiel';
+const STOP_WORDS = ['markus', 'beispiel'];
+const RESUME_RE = /(mar[ck]us\s*)?beispiel\s*(ist\s*)?(zu\s*)?(ende|beendet|fertig)/;
 
 function normalize(w) {
   return w.toLowerCase().replace(/ß/g, 'ss').replace(/[^\p{L}\p{N}]/gu, '');
@@ -148,13 +155,27 @@ function renderScript() {
   textEl.innerHTML = '';
   wordEls = []; wordNorm = [];
   const paras = scriptText.split(/\n+/).map(p => p.trim()).filter(Boolean);
+  stops = [];
   for (const p of paras) {
     const pe = document.createElement('p');
-    for (const w of p.split(/\s+/)) {
+    const ws = p.split(/\s+/);
+    for (let k = 0; k < ws.length; k++) {
       const s = document.createElement('span');
-      s.className = 'w'; s.textContent = w;
+      const n0 = normalize(ws[k]), n1 = normalize(ws[k + 1] || ''), n2 = normalize(ws[k + 2] || '');
+      const pair = n0 === STOP_WORDS[0] && n1 === STOP_WORDS[1] && n2 !== 'ende';
+      const joined = n0 === STOP_WORDS.join('') && n1 !== 'ende';
+      if (pair || joined) {
+        // Stopp-Marke: ein eigenes, nicht gesprochenes Element
+        s.className = 'w stop'; s.textContent = '⏸ ' + STOP_LABEL;
+        stops.push(wordEls.length);
+        pe.append(s, ' ');
+        wordEls.push(s); wordNorm.push('');
+        if (pair) k++;
+        continue;
+      }
+      s.className = 'w'; s.textContent = ws[k];
       pe.append(s, ' ');
-      wordEls.push(s); wordNorm.push(normalize(w));
+      wordEls.push(s); wordNorm.push(n0);
     }
     textEl.append(pe);
   }
@@ -232,7 +253,36 @@ const eng = {
   // Sprechtempo
   tempoWps: 0,
   dragging: false,
+  // Stopp-Marken
+  holding: -1,      // Index der Marke, an der gerade gewartet wird (-1 = keine)
+  passed: new Set(),// bereits erledigte Marken
 };
+
+function nextStop() {
+  for (const s of stops) if (!eng.passed.has(s)) return s;
+  return Infinity;
+}
+/* Nach manuellem Verschieben: Marken vor der Position gelten als erledigt,
+   Marken dahinter sind wieder aktiv. */
+function syncStops() {
+  eng.holding = -1;
+  eng.passed = new Set(stops.filter(s => s < eng.pos - 0.5));
+  updateChips();
+}
+function startHold(s) {
+  eng.holding = s;
+  wordEls[s]?.classList.add('holding');
+  updateChips();
+}
+function resumeFromStop() {
+  const s = eng.holding; if (s < 0) return;
+  wordEls[s]?.classList.remove('holding');
+  eng.passed.add(s); eng.holding = -1;
+  eng.spoken = Math.min(s + 1, wordEls.length - 1); eng.predicted = eng.spoken;
+  eng.lastAdvance = performance.now(); eng.history = [];
+  speech.flush(); // erzählte Geschichte nicht mit dem Skript abgleichen
+  updateChips();
+}
 
 function effectiveMode() {
   if (settings.mode === 'voice' && !speech.usable) return 'tempo';
@@ -265,6 +315,17 @@ function frame(now) {
     eng.pos += (Math.min(end, eng.predicted) - eng.pos) * k;
   }
 
+  // Stopp-Marke: Text bleibt an der Marke stehen, bis es weitergehen soll
+  if (eng.running && !eng.dragging) {
+    const ns = nextStop();
+    if (ns !== Infinity) {
+      if (eng.pos > ns) eng.pos = ns;
+      if (eng.spoken > ns) eng.spoken = ns;
+      if (eng.predicted > ns) eng.predicted = ns;
+      if (eng.holding < 0 && eng.pos >= ns - 0.08) startHold(ns);
+    }
+  }
+
   render();
   requestAnimationFrame(frame);
 }
@@ -295,6 +356,8 @@ function highlight(cur) {
 function resetPosition() {
   eng.pos = 0; eng.spoken = 0; eng.predicted = 0; eng.history = []; eng.lastAdvance = 0;
   eng.wps = settings.wpm / 60; eng.tempoWps = 0;
+  eng.holding = -1; eng.passed = new Set();
+  wordEls.forEach(e => e.classList.remove('holding'));
   lastHighlight = -1;
 }
 
@@ -367,8 +430,10 @@ function resetPosition() {
     if (axis === 'pinch' && pts.size === 1) { axis = 'done'; return; } // zweiter Finger noch drauf: nichts mehr tun
     if (pts.size) return;
     textEl.classList.remove('moving');
+    const wasY = axis === 'y';
     eng.dragging = false; axis = null;
     eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.history = [];
+    if (wasY) { wordEls.forEach(e => e.classList.remove('holding')); syncStops(); }
   };
   viewport.addEventListener('pointerup', up);
   viewport.addEventListener('pointercancel', up);
@@ -376,6 +441,7 @@ function resetPosition() {
     e.preventDefault();
     eng.pos = Math.max(0, idxAtY(yAt(eng.pos) + e.deltaY * 0.6));
     eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos;
+    wordEls.forEach(el => el.classList.remove('holding')); syncStops();
   }, { passive: false });
 })();
 
@@ -480,8 +546,14 @@ const speech = {
     let latest = '';
     for (let i = e.resultIndex; i < e.results.length; i++) latest += ' ' + e.results[i][0].transcript;
 
-    // --- Sprachbefehle ---
     const now = performance.now();
+    // --- Stopp-Marke: „Markus Beispiel Ende“ -> weiter ---
+    if (eng.holding >= 0) {
+      const t = latest.toLowerCase().replace(/[^\p{L}\s]/gu, ' ');
+      if (RESUME_RE.test(t) && now > this.cmdCooldown) { this.cmdCooldown = now + 1500; resumeFromStop(); return; }
+    }
+
+    // --- Sprachbefehle ---
     if (settings.voiceCmd && now > this.cmdCooldown) {
       const t = ' ' + latest.toLowerCase().replace(/[^\p{L}\s]/gu, ' ') + ' ';
       if (state === 'idle' && /aufnahme\s*(starten|start|beginnen)/.test(t)) {
@@ -493,7 +565,7 @@ const speech = {
     }
 
     // --- Stimme folgen ---
-    if (state === 'recording' && !eng.paused && effectiveMode() === 'voice') {
+    if (state === 'recording' && !eng.paused && eng.holding < 0 && effectiveMode() === 'voice') {
       const spoken = all.split(/\s+/).map(normalize).filter(Boolean).slice(-6);
       matchSpoken(spoken);
     }
@@ -570,7 +642,66 @@ function advanceTo(idx) {
 /* ------------------------------------------------------------------ */
 /* Kamera & Aufnahme                                                   */
 /* ------------------------------------------------------------------ */
-let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, lastBlob = null, lastName = '';
+let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, lastBlob = null, lastName = '', lastUrl = '';
+
+/* Aufnahme-Speicher (IndexedDB): Jede Sekunde Video wird sofort auf den
+   Speicher des Geräts geschrieben statt im Arbeitsspeicher gesammelt.
+   So stürzt die App bei langen Aufnahmen nicht ab, und falls doch, ist das
+   Video beim nächsten Öffnen noch da („Letzte Aufnahme“). Es wird immer nur
+   die letzte Aufnahme aufgehoben. */
+const recStore = {
+  db: null, ok: false, id: 0, n: 0, queue: Promise.resolve(),
+  open() {
+    if (this.db) return Promise.resolve(this.db);
+    return new Promise((res, rej) => {
+      if (!window.indexedDB) return rej(new Error('kein IndexedDB'));
+      const r = indexedDB.open('tp-recordings', 1);
+      r.onupgradeneeded = () => {
+        r.result.createObjectStore('chunks');
+        r.result.createObjectStore('meta', { keyPath: 'id' });
+      };
+      r.onsuccess = () => { this.db = r.result; res(this.db); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  tx(stores, mode, fn) {
+    return this.open().then(db => new Promise((res, rej) => {
+      const t = db.transaction(stores, mode);
+      const out = fn(t);
+      t.oncomplete = () => res(out && 'result' in out ? out.result : out);
+      t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    }));
+  },
+  async begin(meta) {
+    try {
+      await this.tx(['chunks', 'meta'], 'readwrite', t => { t.objectStore('chunks').clear(); t.objectStore('meta').clear(); t.objectStore('meta').put(meta); });
+      this.ok = true; this.id = meta.id; this.n = 0; this.queue = Promise.resolve();
+      navigator.storage?.persist?.().catch(() => {});
+    } catch (e) { console.warn('Aufnahme-Speicher nicht verfügbar', e); this.ok = false; }
+    return this.ok;
+  },
+  add(blob) {
+    const i = this.n++, id = this.id;
+    this.queue = this.queue.then(() => this.tx(['chunks'], 'readwrite', t => { t.objectStore('chunks').put(blob, id + ':' + String(i).padStart(6, '0')); }))
+      .catch(e => { console.warn('Chunk nicht gespeichert', e); });
+    return this.queue;
+  },
+  async finish(patch) {
+    await this.queue;
+    const m = await this.meta();
+    if (m) await this.tx(['meta'], 'readwrite', t => { t.objectStore('meta').put({ ...m, ...patch }); });
+  },
+  meta() {
+    return this.tx(['meta'], 'readonly', t => t.objectStore('meta').getAll()).then(a => a[0] || null).catch(() => null);
+  },
+  async blob() {
+    const m = await this.meta(); if (!m) return null;
+    const parts = await this.tx(['chunks'], 'readonly', t => t.objectStore('chunks').getAll());
+    if (!parts.length) return null;
+    return { meta: m, blob: new Blob(parts, { type: m.type }) };
+  },
+  clear() { return this.tx(['chunks', 'meta'], 'readwrite', t => { t.objectStore('chunks').clear(); t.objectStore('meta').clear(); }).catch(() => {}); },
+};
 let state = 'idle'; // idle | countdown | recording | done
 let wakeLock = null;
 
@@ -627,13 +758,26 @@ function startSequence() {
   step();
 }
 
-function startRecording() {
+function recordingName(type, d = new Date()) {
+  const ext = type.includes('mp4') ? 'mp4' : 'webm', p = n => String(n).padStart(2, '0');
+  return `teleprompter-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.${ext}`;
+}
+
+async function startRecording() {
   const mime = pickMime();
   if (mime === null) { toast('Aufnahme wird von diesem Browser nicht unterstützt.'); state = 'idle'; return; }
   chunks = [];
-  try { recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined); }
+  // 5 Mbit/s: volle Qualität für Sprech-Videos, ~38 MB pro Minute
+  try { recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 5_000_000 } : undefined); }
   catch { recorder = new MediaRecorder(stream); }
-  recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+  const type = recorder.mimeType || mime || 'video/webm';
+  const now = new Date();
+  await recStore.begin({ id: now.getTime(), name: recordingName(type, now), type, started: now.getTime(), finished: false, saved: false });
+  if (state !== 'countdown') return; // währenddessen abgebrochen
+  recorder.ondataavailable = e => {
+    if (!e.data.size) return;
+    if (recStore.ok) recStore.add(e.data); else chunks.push(e.data);
+  };
   recorder.onstop = onRecordingStopped;
   recorder.start(1000);
   state = 'recording';
@@ -641,6 +785,7 @@ function startRecording() {
   eng.running = true; eng.paused = false;
   eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.lastAdvance = performance.now();
   eng.wps = settings.wpm / 60; eng.history = [];
+  eng.holding = -1; eng.passed = new Set(stops.filter(s => s < eng.pos - 0.5));
   lastHighlight = -1;
   $('#btnRec').classList.add('recording');
   $('#recBadge').classList.remove('hidden');
@@ -664,18 +809,31 @@ function stopRecording() {
   updateChips();
 }
 
-function onRecordingStopped() {
+async function onRecordingStopped() {
   const type = recorder?.mimeType || chunks[0]?.type || 'video/webm';
-  lastBlob = new Blob(chunks, { type });
-  const ext = type.includes('mp4') ? 'mp4' : 'webm';
-  const d = new Date(), p = n => String(n).padStart(2, '0');
-  lastName = `teleprompter-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.${ext}`;
-  const url = URL.createObjectURL(lastBlob);
+  $('#result').classList.remove('hidden');
+  setSaveStatus('Video wird vorbereitet …');
+  if (recStore.ok) {
+    await recStore.finish({ finished: true, ended: Date.now() });
+    const r = await recStore.blob();
+    if (r) { showResult(r.blob, r.meta.name, true); return; }
+  }
+  showResult(new Blob(chunks, { type }), recordingName(type), true);
+  chunks = [];
+}
+
+/* Ergebnis anzeigen – nach einer Aufnahme oder für die wiederhergestellte letzte Aufnahme */
+function showResult(blob, name, fresh) {
+  lastBlob = blob; lastName = name;
+  if (lastUrl) URL.revokeObjectURL(lastUrl);
+  const url = lastUrl = URL.createObjectURL(lastBlob);
   $('#playback').src = url;
   const dl = $('#btnDownload'); dl.href = url; dl.download = lastName;
-  const file = new File([lastBlob], lastName, { type });
+  const file = new File([lastBlob], lastName, { type: lastBlob.type });
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
   $('#result').classList.remove('hidden');
+  $('#btnAgain').textContent = $('#prompter').classList.contains('active') ? 'Neue Aufnahme' : 'Schließen';
+  $('#result h2').textContent = fresh ? 'Aufnahme fertig' : 'Letzte Aufnahme';
 
   if (IS_MOBILE) {
     // Handy: Browser dürfen nicht still in die Fotos-App schreiben – ein Tipp auf
@@ -688,9 +846,10 @@ function onRecordingStopped() {
       : 'Tippe auf „Speichern“ – das Video landet im Download-Ordner und erscheint in der Galerie.', '');
   } else {
     $('#btnShare').classList.add('hidden');
-    $('#btnDownload').textContent = 'Nochmals herunterladen';
-    saveOnLaptop();
+    $('#btnDownload').textContent = fresh ? 'Nochmals herunterladen' : 'Herunterladen';
+    if (fresh) saveOnLaptop(); else setSaveStatus('Wiederhergestellte Aufnahme.', '');
   }
+  if (!fresh && IS_MOBILE) setSaveStatus('Wiederhergestellt. ' + $('#saveStatus').textContent, '');
 }
 
 const IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -720,18 +879,49 @@ async function saveOnLaptop() {
 }
 
 $('#btnShare').addEventListener('click', async () => {
+  $('#playback').pause();
   const file = new File([lastBlob], lastName, { type: lastBlob.type });
   try {
-    await navigator.share({ files: [file], title: 'Teleprompter-Aufnahme' });
+    await navigator.share({ files: [file] });
     setSaveStatus('✓ Geteilt / gesichert.', 'ok');
-  } catch {}
+    recStore.finish({ saved: true }).then(updateRecoveryBar);
+  } catch (e) { console.warn(e); }
 });
+$('#btnDownload').addEventListener('click', () => { recStore.finish({ saved: true }).then(updateRecoveryBar); });
 $('#btnAgain').addEventListener('click', () => {
   $('#result').classList.add('hidden');
   $('#playback').pause();
+  updateRecoveryBar();
+  if (!$('#prompter').classList.contains('active')) return;
   state = 'idle';
   resetPosition();
   updateChips();
+});
+
+/* Startbildschirm: Hinweis auf die gespeicherte letzte Aufnahme */
+async function updateRecoveryBar() {
+  const bar = $('#recovery'); if (!bar) return;
+  const m = await recStore.meta();
+  if (!m || !recStore.db) { bar.classList.add('hidden'); return; }
+  const n = await recStore.tx(['chunks'], 'readonly', t => t.objectStore('chunks').count()).catch(() => 0);
+  if (!n) { bar.classList.add('hidden'); return; }
+  const d = new Date(m.started), p = x => String(x).padStart(2, '0');
+  const dur = n < 60 ? `${n} Sek.` : `${Math.round(n / 60)} Min.`;
+  $('#recoveryText').textContent = (m.saved ? '✓ ' : m.finished ? '' : '⚠︎ ') +
+    `Letzte Aufnahme vom ${p(d.getDate())}.${p(d.getMonth() + 1)}. um ${p(d.getHours())}:${p(d.getMinutes())} Uhr (ca. ${dur})` +
+    (m.saved ? ' – gesichert.' : m.finished ? ' – noch nicht gesichert.' : ' – wurde unterbrochen, ist aber gespeichert.');
+  bar.classList.remove('hidden');
+}
+$('#btnRecover')?.addEventListener('click', async () => {
+  const b = $('#btnRecover'); b.disabled = true; b.textContent = 'Lädt …';
+  const r = await recStore.blob().catch(() => null);
+  b.disabled = false; b.textContent = 'Ansehen & sichern';
+  if (!r) { toast('Aufnahme nicht mehr vorhanden.'); updateRecoveryBar(); return; }
+  showResult(r.blob, r.meta.name, false);
+});
+$('#btnRecoverDel')?.addEventListener('click', async () => {
+  if (!confirm('Letzte Aufnahme vom Gerät löschen? Das kann nicht rückgängig gemacht werden.')) return;
+  await recStore.clear(); updateRecoveryBar();
 });
 
 /* ------------------------------------------------------------------ */
@@ -751,9 +941,11 @@ async function openPrompter() {
   updateChips();
   await startCamera();
   audio.ctx?.resume?.();
-  if (settings.voiceCmd || settings.mode === 'voice') speech.start();
+  if (wantsSpeech()) speech.start();
   requestWakeLock();
 }
+
+function wantsSpeech() { return settings.voiceCmd || settings.mode === 'voice' || stops.length > 0; }
 
 function closePrompter() {
   if (state === 'recording') stopRecording();
@@ -770,9 +962,13 @@ function closePrompter() {
 function updateChips() {
   const mode = effectiveMode();
   const label = { voice: '🎙 Stimme folgen', tempo: '〰 Sprechtempo', manual: '▶ Manuell' }[mode];
-  $('#modeChip').textContent = eng.paused ? '⏸ Pausiert' : label;
+  $('#modeChip').textContent = eng.holding >= 0 ? '⏸ ' + STOP_LABEL : eng.paused ? '⏸ Pausiert' : label;
   const hint = $('#hintCmd');
-  if (state === 'idle' && settings.voiceCmd && speech.usable) hint.textContent = 'Sag „Aufnahme starten“';
+  hint.classList.toggle('hold', eng.holding >= 0);
+  if (eng.holding >= 0) hint.textContent = speech.usable
+    ? `Erzähl dein Beispiel – dann „${STOP_LABEL} Ende“ sagen (oder ❚❚)`
+    : 'Erzähl dein Beispiel – dann ❚❚ tippen';
+  else if (state === 'idle' && settings.voiceCmd && speech.usable) hint.textContent = 'Sag „Aufnahme starten“';
   else if (state === 'recording' && settings.voiceCmd && speech.usable) hint.textContent = '';
   else hint.textContent = '';
   $('#btnPause').classList.toggle('on', eng.paused);
@@ -791,7 +987,7 @@ function applySettings(key) {
   }
   if (key === 'mode' || key === 'voiceCmd') {
     if ($('#prompter').classList.contains('active')) {
-      if (settings.voiceCmd || settings.mode === 'voice') speech.start(); else speech.stop();
+      if (wantsSpeech()) speech.start(); else speech.stop();
     }
     lastHighlight = -1;
     updateChips();
@@ -801,6 +997,7 @@ function applySettings(key) {
 }
 
 function togglePause() {
+  if (eng.holding >= 0) { resumeFromStop(); return; } // an der Marke: ❚❚ = weiter
   eng.paused = !eng.paused;
   if (!eng.paused) { eng.spoken = Math.max(eng.spoken, Math.round(eng.pos)); eng.predicted = eng.pos; eng.lastAdvance = performance.now(); }
   updateChips();
@@ -822,8 +1019,8 @@ document.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); togglePause(); }
   else if (e.key === 'r' || e.key === 'R') { state === 'idle' ? startSequence() : stopRecording(); }
   else if (e.key === 'Escape') { $('#panel').classList.contains('hidden') ? closePrompter() : togglePanel(false); }
-  else if (e.key === 'ArrowUp') { eng.pos = Math.max(0, eng.pos - 3); eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; }
-  else if (e.key === 'ArrowDown') { eng.pos += 3; eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; }
+  else if (e.key === 'ArrowUp') { eng.pos = Math.max(0, eng.pos - 3); eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; syncStops(); }
+  else if (e.key === 'ArrowDown') { eng.pos += 3; eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; syncStops(); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); setSetting('textX', Math.max(0, settings.textX - 5)); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); setSetting('textX', Math.min(100, settings.textX + 5)); }
   else if (e.key === '+' || e.key === '=') setSetting('fontSize', Math.min(120, settings.fontSize + 2));
@@ -850,7 +1047,7 @@ async function resumeDevices() {
   if (!$('#prompter').classList.contains('active') || stream) return;
   await startCamera();
   audio.ctx?.resume?.();
-  if (settings.voiceCmd || settings.mode === 'voice') speech.start();
+  if (wantsSpeech()) speech.start();
   requestWakeLock();
 }
 document.addEventListener('visibilitychange', () => {
@@ -892,6 +1089,7 @@ bindSettings();
 syncSettingsUI();
 updateWordCount();
 supportNote();
+recStore.open().then(updateRecoveryBar).catch(() => {});
 $('#appVersion').textContent = 'v' + APP_VERSION;
 requestAnimationFrame(frame);
 

@@ -98,6 +98,12 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 #text .w { transition: color .25s, opacity .25s; }
 #text .w.done { opacity: .38; }
 #text .w.next { color: #ffd84d; }
+/* Stopp-Marke „Markus Beispiel“ */
+#text .w.stop { display: inline-block; font-size: .7em; padding: .15em .6em; margin: .2em 0; border-radius: .5em;
+  background: rgba(79,140,255,.22); border: 2px solid rgba(79,140,255,.7); color: #cfe0ff; opacity: 1; }
+#text .w.stop.holding { background: var(--accent); color: #fff; animation: holdPulse 1.6s ease-in-out infinite; }
+@keyframes holdPulse { 50% { box-shadow: 0 0 0 8px rgba(79,140,255,.25); } }
+.cmd-hint.hold { background: var(--accent); color: #fff; font-weight: 600; white-space: normal; text-align: center; max-width: calc(100% - 32px); }
 
 #readLine { position: absolute; left: 0; right: 0; height: 0; pointer-events: none; }
 #readLine span { position: absolute; left: 4px; top: -11px; border-left: 14px solid var(--accent); border-top: 11px solid transparent; border-bottom: 11px solid transparent; filter: drop-shadow(0 0 6px #000); }
@@ -135,10 +141,10 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .countdown span { font-size: min(40vw, 280px); font-weight: 800; text-shadow: 0 6px 30px #000; animation: pop 1s ease-out; }
 @keyframes pop { from { transform: scale(1.4); opacity: 0; } 25% { opacity: 1; } to { transform: scale(.9); opacity: .85; } }
 
-.toast { position: absolute; left: 50%; top: calc(var(--safe-t) + 74px); transform: translateX(-50%); z-index: 9; max-width: calc(100% - 32px);
+.toast { position: fixed; left: 50%; top: calc(var(--safe-t) + 74px); transform: translateX(-50%); z-index: 20; max-width: calc(100% - 32px);
   background: rgba(20,22,30,.95); border: 1px solid var(--line); padding: 10px 16px; border-radius: 12px; font-size: 14px; text-align: center; }
 
-.sheet { position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,.75); display: grid; place-items: center; padding: 16px; }
+.sheet { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,.75); display: grid; place-items: center; padding: 16px; }
 .sheet-inner { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px; width: min(560px, 100%); max-height: 100%; overflow: auto; }
 .sheet h2 { margin: 0 0 12px; font-size: 18px; }
 .save-status { margin: -4px 0 12px; font-size: 14px; line-height: 1.45; color: var(--muted); word-break: break-word; }
@@ -147,3 +153,9 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 #playback { width: 100%; max-height: 55vh; border-radius: 10px; background: #000; }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .sheet-actions .btn { flex: 1 1 160px; }
+
+/* Gespeicherte letzte Aufnahme auf dem Startbildschirm */
+.recovery { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 16px;
+  background: #1a2233; border: 1px solid #2f4a7a; border-radius: var(--radius); padding: 12px 14px; font-size: 14px; line-height: 1.4; }
+.recovery-actions { display: flex; gap: 8px; }
+.recovery .btn { padding: 8px 14px; font-size: 14px; }

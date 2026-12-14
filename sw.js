@@ -1,5 +1,5 @@
 // Offline-Cache für die App-Hülle
-const CACHE = 'teleprompter-v9';
+const CACHE = 'teleprompter-v10';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

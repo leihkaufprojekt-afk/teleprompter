@@ -23,6 +23,14 @@
     <button id="btnStart" class="btn primary">Prompter öffnen ▸</button>
   </header>
 
+  <div id="recovery" class="recovery hidden">
+    <span id="recoveryText"></span>
+    <div class="recovery-actions">
+      <button id="btnRecover" class="btn primary">Ansehen &amp; sichern</button>
+      <button id="btnRecoverDel" class="btn ghost">Löschen</button>
+    </div>
+  </div>
+
   <div class="layout">
     <section class="card script-card">
       <div class="card-head">
@@ -30,6 +38,7 @@
         <span id="wordCount" class="muted"></span>
       </div>
       <textarea id="script" spellcheck="true" placeholder="Hier dein Skript einfügen …"></textarea>
+      <p class="hint">Tipp: Schreib <b>Markus Beispiel</b> ins Skript. Dort hält der Text an, du erzählst frei, und mit dem Satz <b>„Markus Beispiel Ende“</b> läuft er weiter (oder ❚❚ tippen).</p>
     </section>
 
     <section class="card settings">
@@ -182,21 +191,23 @@
   </div>
 
   <div id="countdown" class="countdown hidden"><span></span></div>
-  <div id="toast" class="toast hidden"></div>
 
-  <div id="result" class="sheet hidden">
-    <div class="sheet-inner">
-      <h2>Aufnahme fertig</h2>
-      <p id="saveStatus" class="save-status"></p>
-      <video id="playback" controls playsinline></video>
-      <div class="sheet-actions">
-        <button id="btnShare" class="btn primary">In Fotos sichern</button>
-        <a id="btnDownload" class="btn" download>Herunterladen</a>
-        <button id="btnAgain" class="btn ghost">Neue Aufnahme</button>
-      </div>
+</main>
+
+<!-- Ergebnis / gespeicherte Aufnahme (liegt über beiden Bildschirmen) -->
+<div id="result" class="sheet hidden">
+  <div class="sheet-inner">
+    <h2>Aufnahme fertig</h2>
+    <p id="saveStatus" class="save-status"></p>
+    <video id="playback" controls playsinline></video>
+    <div class="sheet-actions">
+      <button id="btnShare" class="btn primary">In Fotos sichern</button>
+      <a id="btnDownload" class="btn" download>Herunterladen</a>
+      <button id="btnAgain" class="btn ghost">Neue Aufnahme</button>
     </div>
   </div>
-</main>
+</div>
+<div id="toast" class="toast hidden"></div>
 
 <script src="app.js"></script>
 </body>
