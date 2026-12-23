@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '11'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '12'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -109,7 +109,45 @@ function updateWordCount() {
   const min = n / settings.wpm;
   $('#wordCount').textContent = `${n} Wörter · ca. ${Math.floor(min)}:${String(Math.round((min % 1) * 60)).padStart(2, '0')} Min.`;
 }
-scriptEl.addEventListener('input', () => { scriptText = scriptEl.value; localStorage.setItem('tp.script', scriptText); updateWordCount(); updatePreview(); });
+function scriptChanged() {
+  scriptText = scriptEl.value;
+  localStorage.setItem('tp.script', scriptText);
+  $('#btnClear').disabled = !scriptText;
+  updateWordCount(); updatePreview();
+}
+$('#btnClear').disabled = !scriptText;
+
+/* Einfügen / Löschen mit einem Tipp. Das Feld bekommt dabei bewusst keinen Fokus,
+   damit am Handy nicht die Tastatur aufspringt. */
+let undoText = null;      // Stand vor dem letzten Tipp auf Einfügen/Löschen
+let cursorSet = false;    // hat der Nutzer schon selbst eine Stelle im Text angetippt?
+function setUndo(text) { undoText = text; $('#btnUndo').classList.toggle('hidden', text === null); }
+scriptEl.addEventListener('focus', () => { cursorSet = true; });
+scriptEl.addEventListener('input', () => { setUndo(null); scriptChanged(); });
+
+$('#btnPaste').addEventListener('click', async () => {
+  let clip;
+  try { clip = await navigator.clipboard.readText(); }
+  catch { toast('Kein Zugriff auf die Zwischenablage. Bitte das Einfügen erlauben oder lange ins Textfeld tippen.', 5000); return; }
+  if (!clip) { toast('In der Zwischenablage ist kein Text.'); return; }
+  const before = scriptEl.value;
+  if (before === SAMPLE || !before.trim()) scriptEl.value = clip; // Beispieltext ersetzen
+  else if (cursorSet) scriptEl.setRangeText(clip, scriptEl.selectionStart, scriptEl.selectionEnd, 'end');
+  else scriptEl.value = before.trimEnd() + '\n\n' + clip;        // sonst hinten anhängen
+  setUndo(before);
+  scriptChanged();
+});
+$('#btnClear').addEventListener('click', () => {
+  const before = scriptEl.value;
+  scriptEl.value = '';
+  setUndo(before);
+  scriptChanged();
+});
+$('#btnUndo').addEventListener('click', () => {
+  scriptEl.value = undoText;
+  setUndo(null);
+  scriptChanged();
+});
 
 /* Live-Vorschau: zeigt Schriftgröße und Zeilenbreite sofort */
 function updatePreview() {

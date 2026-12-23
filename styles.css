@@ -37,6 +37,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .card h2 { font-size: 15px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
 .card-head { display: flex; justify-content: space-between; align-items: baseline; }
+.script-actions { display: flex; gap: 8px; margin-bottom: 10px; }
+.script-actions .btn { flex: 1; padding: 11px 8px; }
+.script-actions .btn:disabled { opacity: .4; cursor: default; }
 #script {
   width: 100%; min-height: 42vh; resize: vertical; background: #0f1218; color: var(--text);
   border: 1px solid var(--line); border-radius: 10px; padding: 14px; font: 17px/1.55 var(--font);
