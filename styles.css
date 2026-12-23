@@ -73,12 +73,6 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.ghost { background: transparent; }
 
-/* Zeilenbreite nur auf großen Bildschirmen (Laptop/Desktop) */
-.desktop-only { display: none; }
-/* …und auf dem Handy im Querformat */
-@media (min-width: 760px), (orientation: landscape) { .desktop-only { display: block; } }
-.portrait-only { display: none; }
-@media (max-width: 759px) and (orientation: portrait) { .portrait-only { display: block; } }
 
 /* ---------- Prompter ---------- */
 #prompter { position: fixed; inset: 0; overflow: hidden; background: #000; user-select: none; -webkit-user-select: none; }

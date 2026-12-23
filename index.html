@@ -67,10 +67,8 @@
           <button data-value="100">Rechts ◨</button>
         </div>
         <input type="range" min="0" max="100" step="1" data-setting="textX" class="seg-slider">
-        <p class="hint">Schiebt die Textspalte nach links oder rechts. Wirkt, wenn die Textbreite unter 100 % liegt. Im Prompter: Text mit dem Finger seitlich ziehen (Laptop: ← / →), zwei Finger auseinander/zusammen ändern die Breite.</p>
+        <p class="hint">Schiebt die Textspalte nach links oder rechts. Wirkt, wenn die Textbreite unter 100 % liegt. Im Prompter: Text mit einem Finger seitlich ziehen (Laptop: ← / →), mit zwei Fingern größer oder kleiner ziehen. Hoch- und Querformat merken sich Breite und Position getrennt.</p>
       </div>
-
-      <p class="hint portrait-only" style="margin-bottom:18px">Auf dem Handy wirken Textbreite und Textposition im <b>Querformat</b> – zum Filmen das Handy quer halten. Im Hochformat läuft der Text über die volle Breite.</p>
 
       <div class="field">
         <label>Countdown zum Einzählen</label>
@@ -151,11 +149,11 @@
       <label>Schriftgröße <output data-out="fontSize"></output></label>
       <input type="range" min="18" max="120" step="1" data-setting="fontSize">
     </div>
-    <div class="field desktop-only">
+    <div class="field">
       <label>Textbreite <output data-out="lineWidth"></output></label>
       <input type="range" min="20" max="100" step="1" data-setting="lineWidth">
     </div>
-    <div class="field desktop-only">
+    <div class="field">
       <label>Textposition <output data-out="textX"></output></label>
       <div class="seg" data-setting="textX">
         <button data-value="0">◧ Links</button><button data-value="50">Mitte</button><button data-value="100">Rechts ◨</button>

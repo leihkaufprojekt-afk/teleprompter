@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '10'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '11'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -13,7 +13,11 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const DEFAULTS = {
   fontSize: 44, lineWidth: 80, countdown: 3, mode: 'voice', wpm: 130,
   readPos: 33, dim: 55, camera: 'user', voiceCmd: true, mirror: false, textX: 50,
+  lineWidthP: 80, textXP: 50, // eigene Werte fürs Handy im Hochformat
 };
+const isWide = () => window.innerWidth >= 760 || window.innerWidth > window.innerHeight; // Laptop oder Handy quer
+/* Textbreite/-position werden für Hoch- und Querformat getrennt gemerkt */
+const keyFor = k => (k === 'lineWidth' || k === 'textX') && !isWide() ? k + 'P' : k;
 const SAMPLE = `Hallo und herzlich willkommen!
 
 Das ist dein neuer Teleprompter. Füge hier einfach dein eigenes Skript ein. Der Text läuft automatisch mit, während du sprichst.
@@ -45,11 +49,10 @@ function readLineY(h, fontPx) {
 
 /* Textspalte: Breite + waagerechte Lage (0 = ganz links, 100 = ganz rechts) */
 function placeColumn(el) {
-  const wide = window.innerWidth >= 760 || window.innerWidth > window.innerHeight; // Laptop oder Handy quer
-  const w = wide ? settings.lineWidth : 100;
+  const w = settings[keyFor('lineWidth')];
   el.style.width = w + '%';
   el.style.maxWidth = '';
-  el.style.marginLeft = ((100 - w) * (wide ? settings.textX : 50) / 100) + '%';
+  el.style.marginLeft = ((100 - w) * settings[keyFor('textX')] / 100) + '%';
 }
 
 function setSetting(key, value) {
@@ -63,14 +66,14 @@ function syncSettingsUI() {
   $$('[data-setting]').forEach(el => {
     const k = el.dataset.setting;
     if (el.classList.contains('seg')) {
-      $$('button', el).forEach(b => b.classList.toggle('on', String(settings[k]) === b.dataset.value));
+      $$('button', el).forEach(b => b.classList.toggle('on', String(settings[keyFor(k)]) === b.dataset.value));
     } else if (el.type === 'checkbox') {
-      el.checked = !!settings[k];
+      el.checked = !!settings[keyFor(k)];
     } else if (document.activeElement !== el) {
-      el.value = settings[k];
+      el.value = settings[keyFor(k)];
     }
   });
-  $$('[data-out]').forEach(o => { const k = o.dataset.out; o.textContent = FORMAT[k] ? FORMAT[k](settings[k]) : settings[k]; });
+  $$('[data-out]').forEach(o => { const k = o.dataset.out; o.textContent = FORMAT[k] ? FORMAT[k](settings[keyFor(k)]) : settings[keyFor(k)]; });
   updatePreview();
   $('#modeHint').textContent = {
     voice: 'Die Spracherkennung hört mit und hält genau das Wort an der Leselinie, das du gerade sprichst. Pausierst du, hält der Text an.',
@@ -86,12 +89,12 @@ function bindSettings() {
       el.addEventListener('click', e => {
         const b = e.target.closest('button'); if (!b) return;
         const v = b.dataset.value;
-        setSetting(k, isNaN(+v) ? v : +v);
+        setSetting(keyFor(k), isNaN(+v) ? v : +v);
       });
     } else if (el.type === 'checkbox') {
-      el.addEventListener('change', () => setSetting(k, el.checked));
+      el.addEventListener('change', () => setSetting(keyFor(k), el.checked));
     } else {
-      el.addEventListener('input', () => setSetting(k, +el.value));
+      el.addEventListener('input', () => setSetting(keyFor(k), +el.value));
     }
   });
 }
@@ -365,15 +368,14 @@ function resetPosition() {
 /* Fingerbedienung im Prompter:
    - hoch/runter wischen  -> Text scrollen
    - seitlich ziehen      -> Textspalte nach links/rechts verschieben
-   - zwei Finger auf/zu   -> Textspalte breiter/schmaler */
+   - zwei Finger auf/zu   -> Text größer/kleiner (Schrift und Spalte zusammen) */
 (function bindDrag() {
   const pts = new Map();          // aktive Finger: id -> {x, y}
   let axis = null;                // null (noch offen) | 'y' | 'x' | 'pinch'
-  let startX = 0, startY = 0, lastY = 0, startLeft = 0, pinchDist = 0, pinchWidth = 0, hinted = false;
+  let startX = 0, startY = 0, lastY = 0, startLeft = 0, pinchDist = 0, pinchWidth = 0, pinchFont = 0, hinted = false;
 
-  const canPlace = () => window.innerWidth >= 760 || window.innerWidth > window.innerHeight;
   const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
-  const colPx = () => viewport.clientWidth * settings.lineWidth / 100;
+  const colPx = () => viewport.clientWidth * settings[keyFor('lineWidth')] / 100;
   const freePx = () => viewport.clientWidth - colPx();
 
   viewport.addEventListener('pointerdown', e => {
@@ -383,8 +385,8 @@ function resetPosition() {
     if (pts.size === 1) {
       axis = null; startX = e.clientX; startY = lastY = e.clientY;
       eng.dragging = true;
-    } else if (pts.size === 2 && canPlace()) {
-      axis = 'pinch'; pinchDist = dist(); pinchWidth = settings.lineWidth;
+    } else if (pts.size === 2) {
+      axis = 'pinch'; pinchDist = dist(); pinchWidth = settings[keyFor('lineWidth')]; pinchFont = settings.fontSize;
       textEl.classList.add('moving');
     }
   });
@@ -395,8 +397,12 @@ function resetPosition() {
 
     if (axis === 'pinch') {
       if (pts.size < 2 || pinchDist < 10) return;
-      const w = Math.round(Math.max(20, Math.min(100, pinchWidth * dist() / pinchDist)));
-      if (w !== settings.lineWidth) setSetting('lineWidth', w);
+      const f = dist() / pinchDist;
+      const fs = Math.round(Math.max(18, Math.min(120, pinchFont * f)));
+      const w = Math.round(Math.max(20, Math.min(100, pinchWidth * f)));
+      if (fs === settings.fontSize) return;
+      settings[keyFor('lineWidth')] = w;
+      setSetting('fontSize', fs);
       return;
     }
     if (pts.size !== 1) return;
@@ -404,11 +410,11 @@ function resetPosition() {
     if (!axis) {
       const dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.hypot(dx, dy) < 10) return;
-      axis = Math.abs(dx) > Math.abs(dy) * 1.2 && canPlace() ? 'x' : 'y';
+      axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
       if (axis === 'x') {
-        startLeft = freePx() * settings.textX / 100;
+        startLeft = freePx() * settings[keyFor('textX')] / 100;
         textEl.classList.add('moving');
-        if (settings.lineWidth >= 100 && !hinted) {
+        if (settings[keyFor('lineWidth')] >= 100 && !hinted) {
           hinted = true;
           toast('Text ist volle Breite – erst mit zwei Fingern zusammenziehen, dann seitlich schieben.', 4000);
         }
@@ -421,7 +427,7 @@ function resetPosition() {
       const free = freePx(); if (free < 1) return;
       const dx = (e.clientX - startX) * (settings.mirror ? -1 : 1);
       const x = Math.round(Math.max(0, Math.min(100, (startLeft + dx) / free * 100)));
-      if (x !== settings.textX) setSetting('textX', x);
+      if (x !== settings[keyFor('textX')]) setSetting(keyFor('textX'), x);
     }
   });
 
@@ -982,7 +988,7 @@ function togglePanel(force) {
 }
 
 function applySettings(key) {
-  if (['fontSize', 'lineWidth', 'textX', 'mirror', 'dim', 'readPos'].includes(key)) {
+  if (['fontSize', 'lineWidth', 'textX', 'lineWidthP', 'textXP', 'mirror', 'dim', 'readPos'].includes(key)) {
     const keep = eng.pos; applyTextStyle(); eng.pos = keep;
   }
   if (key === 'mode' || key === 'voiceCmd') {
@@ -1021,13 +1027,13 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Escape') { $('#panel').classList.contains('hidden') ? closePrompter() : togglePanel(false); }
   else if (e.key === 'ArrowUp') { eng.pos = Math.max(0, eng.pos - 3); eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; syncStops(); }
   else if (e.key === 'ArrowDown') { eng.pos += 3; eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; syncStops(); }
-  else if (e.key === 'ArrowLeft') { e.preventDefault(); setSetting('textX', Math.max(0, settings.textX - 5)); }
-  else if (e.key === 'ArrowRight') { e.preventDefault(); setSetting('textX', Math.min(100, settings.textX + 5)); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); setSetting(keyFor('textX'), Math.max(0, settings[keyFor('textX')] - 5)); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); setSetting(keyFor('textX'), Math.min(100, settings[keyFor('textX')] + 5)); }
   else if (e.key === '+' || e.key === '=') setSetting('fontSize', Math.min(120, settings.fontSize + 2));
   else if (e.key === '-') setSetting('fontSize', Math.max(18, settings.fontSize - 2));
 });
 
-window.addEventListener('resize', () => { const keep = eng.pos; applyTextStyle(); eng.pos = keep; updatePreview(); });
+window.addEventListener('resize', () => { const keep = eng.pos; applyTextStyle(); eng.pos = keep; syncSettingsUI(); });
 
 async function requestWakeLock() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
