@@ -104,9 +104,12 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 
 #readLine { position: absolute; left: 0; right: 0; height: 0; pointer-events: none; }
 #readLine span { position: absolute; left: 4px; top: -11px; border-left: 14px solid var(--accent); border-top: 11px solid transparent; border-bottom: 11px solid transparent; filter: drop-shadow(0 0 6px #000); }
-#readLine::after { content: ""; position: absolute; left: 22px; right: 22px; top: 0; border-top: 1px dashed rgba(255,255,255,.18); }
+#readLine::after { content: ""; position: absolute; left: 22px; right: 22px; top: 0; border-top: 2px dashed rgba(255,255,255,.35); }
+/* Leselinie angefasst (gezogen wird sie in app.js, bindDrag) */
+#readLine.grab::after { border-top: 3px solid var(--accent); box-shadow: 0 0 12px var(--accent); }
 
-.bar { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; z-index: 5; }
+.bar { position: absolute; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; z-index: 5; pointer-events: none; }
+.bar button { pointer-events: auto; } /* neben den Knöpfen bleiben Text und Leselinie greifbar */
 .top-bar { top: 0; padding-top: calc(var(--safe-t) + 10px); background: linear-gradient(#000a, transparent); }
 /* Leselinie ganz oben: Knopfleiste tritt zurück, damit sie den Text nicht verdeckt */
 #prompter.line-top .top-bar { background: none; opacity: .3; transition: opacity .2s; }

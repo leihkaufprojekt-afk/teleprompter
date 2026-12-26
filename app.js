@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '15'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '16'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -37,7 +37,7 @@ function saveSettings() { localStorage.setItem('tp.settings', JSON.stringify(set
 
 const FORMAT = {
   fontSize: v => `${v} px`, lineWidth: v => `${v} %`, wpm: v => `${v} Wörter/Min.`,
-  readPos: v => `${v} %`, dim: v => `${v} %`,
+  readPos: v => `${Math.round(v)} %`, dim: v => `${v} %`,
   textX: v => v <= 2 ? 'ganz links' : v >= 98 ? 'ganz rechts' : v === 50 ? 'Mitte' : v < 50 ? `${50 - v} % links` : `${v - 50} % rechts`,
 };
 
@@ -234,6 +234,11 @@ function applyTextStyle() {
   placeColumn(textEl);
   textEl.classList.toggle('mirror', settings.mirror);
   $('#dim').style.opacity = settings.dim / 100;
+  placeReadLine();
+  measure();
+}
+
+function placeReadLine() {
   const h = viewport.clientHeight || window.innerHeight;
   const readY = readLineY(h, settings.fontSize);
   $('#readLine').style.top = readY + 'px';
@@ -241,7 +246,6 @@ function applyTextStyle() {
   const fade = Math.max(0, Math.min(h * 0.14, readY - settings.fontSize * 1.35 * 0.7));
   viewport.style.setProperty('--fadeTop', fade + 'px');
   $('#prompter').classList.toggle('line-top', readY < 90);
-  measure();
 }
 
 function measure() {
@@ -425,15 +429,28 @@ function resetPosition() {
 /* Fingerbedienung im Prompter:
    - hoch/runter wischen  -> Text scrollen
    - seitlich ziehen      -> Textspalte nach links/rechts verschieben
-   - zwei Finger auf/zu   -> Text größer/kleiner (Schrift und Spalte zusammen) */
+   - zwei Finger auf/zu   -> Text größer/kleiner (Schrift und Spalte zusammen)
+   - gestrichelte Linie   -> anfassen (auf ganzer Breite) und hoch/runter ziehen: Leselinie verschieben */
+const READ_MAX = 75; // tiefste Lage der Leselinie in % (wie die Regler in index.html)
 (function bindDrag() {
   const pts = new Map();          // aktive Finger: id -> {x, y}
-  let axis = null;                // null (noch offen) | 'y' | 'x' | 'pinch'
+  let axis = null;                // null (noch offen) | 'y' | 'x' | 'pinch' | 'line'
+  let onLine = false, lineGrab = 0; // Finger liegt auf der Leselinie; Abstand Finger -> Linie
   let startX = 0, startY = 0, lastY = 0, startLeft = 0, pinchDist = 0, pinchWidth = 0, pinchFont = 0, hinted = false;
 
   const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   const colPx = () => viewport.clientWidth * settings[keyFor('lineWidth')] / 100;
   const freePx = () => viewport.clientWidth - colPx();
+
+  const lineY = () => readLineY(viewport.clientHeight, settings.fontSize);
+  /* Liegt der Punkt auf der Leselinie? Mit Finger großzügiger als mit Maus. Ganz oben am Rand
+     (Kamera-Aussparung, Statusleiste) reicht die Greiffläche weiter nach unten. */
+  const hitsLine = e => {
+    const y = lineY(), tol = e.pointerType === 'mouse' ? 10 : 26;
+    const bottom = e.pointerType !== 'mouse' && y < 60 ? Math.max(y + tol, 100) : y + tol;
+    return e.clientY >= y - tol && e.clientY <= bottom;
+  };
+  const markLine = on => $('#readLine').classList.toggle('grab', on);
 
   viewport.addEventListener('pointerdown', e => {
     if ($('#panel') && !$('#panel').classList.contains('hidden')) { togglePanel(false); return; }
@@ -441,15 +458,19 @@ function resetPosition() {
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 1) {
       axis = null; startX = e.clientX; startY = lastY = e.clientY;
-      eng.dragging = true;
+      onLine = hitsLine(e); markLine(onLine);
+      eng.dragging = !onLine; // beim Verschieben der Linie läuft der Text weiter
     } else if (pts.size === 2) {
+      if (axis === 'line') { pts.delete(e.pointerId); return; } // Linie wird gerade gezogen: zweiten Finger ignorieren
+      onLine = false; markLine(false); eng.dragging = true;
       axis = 'pinch'; pinchDist = dist(); pinchWidth = settings[keyFor('lineWidth')]; pinchFont = settings.fontSize;
       textEl.classList.add('moving');
     }
   });
 
   viewport.addEventListener('pointermove', e => {
-    const p = pts.get(e.pointerId); if (!p) return;
+    const p = pts.get(e.pointerId);
+    if (!p) { if (e.pointerType === 'mouse') viewport.style.cursor = hitsLine(e) ? 'ns-resize' : ''; return; }
     p.x = e.clientX; p.y = e.clientY;
 
     if (axis === 'pinch') {
@@ -467,7 +488,9 @@ function resetPosition() {
     if (!axis) {
       const dx = e.clientX - startX, dy = e.clientY - startY;
       if (Math.hypot(dx, dy) < 10) return;
-      axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+      axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : onLine ? 'line' : 'y';
+      if (axis === 'line') lineGrab = lineY() - e.clientY;
+      else if (onLine) { onLine = false; markLine(false); eng.dragging = true; }
       if (axis === 'x') {
         startLeft = freePx() * settings[keyFor('textX')] / 100;
         textEl.classList.add('moving');
@@ -477,7 +500,11 @@ function resetPosition() {
         }
       }
     }
-    if (axis === 'y') {
+    if (axis === 'line') {
+      const pct = (e.clientY + lineGrab) / viewport.clientHeight * 100;
+      settings.readPos = Math.round(Math.max(0, Math.min(READ_MAX, pct)) * 10) / 10;
+      placeReadLine();
+    } else if (axis === 'y') {
       const dy = e.clientY - lastY; lastY = e.clientY;
       eng.pos = Math.max(0, idxAtY(yAt(eng.pos) - dy));
     } else if (axis === 'x') {
@@ -493,6 +520,12 @@ function resetPosition() {
     if (axis === 'pinch' && pts.size === 1) { axis = 'done'; return; } // zweiter Finger noch drauf: nichts mehr tun
     if (pts.size) return;
     textEl.classList.remove('moving');
+    markLine(false);
+    if (onLine) { // nur die Linie angefasst: Stelle im Text bleibt, wie sie ist
+      if (axis === 'line') setSetting('readPos', settings.readPos);
+      onLine = false; axis = null; eng.dragging = false;
+      return;
+    }
     const wasY = axis === 'y';
     eng.dragging = false; axis = null;
     eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.history = []; eng.matchTalk = audio.talk;
@@ -514,7 +547,7 @@ function resetPosition() {
 const PACE_WINDOW = 6;   // Sekunden Sprechzeit, über die das Tempo gemittelt wird
 const SYLL_CAL = 1.14;   // Silben je erkannter Lautstärke-Spitze (an echten Aufnahmen geeicht)
 const audio = {
-  ctx: null, analyser: null, buf: null,
+  ctx: null, src: null, micId: '', analyser: null, buf: null,
   env: 0, floor: 0.004, lastVoiced: -1e6,
   peaks: [], lastPeak: 0, valley: 1, rising: false, peakVal: 0,
   talk: 0,      // Sprechzeit-Uhr in Sekunden: läuft nur, während gesprochen wird
@@ -525,12 +558,17 @@ const audio = {
     eng.matches = 0; eng.matchTalk = this.talk; eng.heardTalk = -99;
   },
   talking(now) { return now - this.lastVoiced < 220; },
-  init(stream) {
+  init(stream, fresh = false) {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
+      // Anderes Mikrofon = oft andere Abtastrate: Mit dem alten AudioContext käme dann nur Stille an
+      const t = stream.getAudioTracks()[0], id = t ? t.label + '|' + (t.getSettings?.().deviceId || '') : '';
+      this.src?.disconnect(); this.src = null;
+      if (this.ctx && (fresh || id !== this.micId)) { this.ctx.close().catch(() => {}); this.ctx = null; }
+      this.micId = id;
       if (!this.ctx) this.ctx = new AC();
-      this.ctx.resume?.();
-      const src = this.ctx.createMediaStreamSource(stream);
+      this.ctx.resume?.()?.catch?.(() => {});
+      const src = this.src = this.ctx.createMediaStreamSource(stream);
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 1024;
       this.buf = new Float32Array(this.analyser.fftSize);
@@ -583,37 +621,82 @@ const audio = {
 /* Spracherkennung: Stimme folgen + Sprachbefehle                      */
 /* ------------------------------------------------------------------ */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const CMD_START = /auf\s?nahmen?\s*(jetzt\s*|bitte\s*)?(start|gestartet|beginn)/;
+const CMD_STOP = /auf\s?nahmen?\s*(jetzt\s*|bitte\s*)?(beende|stop|ende)/;
 const speech = {
-  rec: null, want: false, usable: !!SR, cmdCooldown: 0, failures: 0,
+  rec: null, want: false, usable: !!SR, cmdCooldown: 0,
+  failures: 0,      // Fehler in Folge; das nächste Ergebnis setzt zurück
+  blocked: false,   // Berechtigung verweigert: nicht weiter versuchen
+  busy: false,      // Mikrofon wird gerade neu geöffnet
+  timer: 0,
+  useTrack: true,   // Chrome/Edge: dasselbe Mikrofon wie die Aufnahme statt des Standard-Mikrofons
+  bornAt: 0, heardTalk: 0, deaf: 0, // Überwachung: hört die Erkennung wirklich zu?
+
   start() {
-    if (!SR || !speech.usable) return;
+    if (!SR || this.blocked) return;
     this.want = true;
-    if (this.rec) return;
+    if (this.rec || this.busy) return;
+    clearTimeout(this.timer); this.timer = 0;
     const r = new SR();
-    r.lang = 'de-DE'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 1;
-    r.onresult = e => this.onResult(e);
-    r.onerror = e => {
-      console.warn('Spracherkennung:', e.error);
-      if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) {
-        this.failures++;
-        if (this.failures >= 2 || e.error !== 'audio-capture') {
-          this.usable = false; this.want = false;
-          toast('Spracherkennung nicht verfügbar – nutze das Sprechtempo über das Mikrofon.');
-          updateChips();
-        }
-      }
-    };
-    r.onend = () => {
-      this.rec = null;
-      if (this.want) setTimeout(() => this.want && this.start(), 200);
-    };
-    try { r.start(); this.rec = r; } catch (err) { console.warn(err); }
+    r.lang = 'de-DE'; r.continuous = true; r.interimResults = true; r.maxAlternatives = 3;
+    // Ereignisse einer bereits ersetzten Sitzung ignorieren
+    r.onresult = e => { if (this.rec === r) this.onResult(e); };
+    r.onerror = e => { if (this.rec === r) this.onError(e.error); };
+    r.onend = () => { if (this.rec === r) { this.rec = null; this.schedule(); } };
+    this.rec = r; this.bornAt = performance.now(); this.heardTalk = audio.talk;
+    // Safari kennt diese Angabe nicht und nimmt immer das aktive System-Mikrofon
+    const track = !IS_IOS && this.useTrack ? stream?.getAudioTracks()[0] : null;
+    try { track?.readyState === 'live' ? r.start(track) : r.start(); }
+    catch (err) { console.warn(err); this.rec = null; this.useTrack = false; this.failures++; this.schedule(); }
   },
-  stop() { this.want = false; try { this.rec?.abort(); } catch {} this.rec = null; },
-  flush() { try { this.rec?.abort(); } catch {} }, // neue Sitzung -> alter Text vergessen
+  onError(error) {
+    console.warn('Spracherkennung:', error);
+    if (error === 'no-speech' || error === 'aborted') return; // normal, onend startet neu
+    if (error === 'not-allowed' || error === 'service-not-allowed') {
+      this.usable = false; this.blocked = true; this.want = false;
+      toast('Spracherkennung nicht erlaubt – nutze das Sprechtempo über das Mikrofon.');
+      updateChips();
+      return;
+    }
+    // Mikrofon gewechselt, kurz belegt oder kein Netz: Text läuft solange nach Sprechtempo,
+    // die Erkennung wird aber weiter versucht und meldet sich von selbst zurück.
+    this.failures++; this.useTrack = false;
+    if (this.failures === 4) {
+      this.usable = false;
+      toast('Spracherkennung antwortet gerade nicht. Ich versuche es weiter.');
+      updateChips();
+    }
+  },
+  /* Neustart, nach mehreren Fehlern mit wachsendem Abstand (höchstens 5 s) */
+  schedule() {
+    clearTimeout(this.timer); this.timer = 0;
+    if (!this.want || this.busy) return;
+    this.timer = setTimeout(() => { this.timer = 0; if (this.want) this.start(); }, Math.min(5000, 200 * 2 ** this.failures));
+  },
+  /* Sitzung sofort fallen lassen, ohne auf onend zu warten (kommt beim iPhone nicht immer) */
+  drop() { const r = this.rec; this.rec = null; clearTimeout(this.timer); this.timer = 0; try { r?.abort(); } catch {} },
+  stop() { this.want = false; this.drop(); },
+  flush() { this.drop(); this.schedule(); }, // neue Sitzung -> alter Text vergessen
+  /* Neues Mikrofon oder Prompter neu geöffnet: alle Fehler vergessen */
+  reset() { this.failures = 0; this.deaf = 0; this.blocked = false; this.useTrack = true; this.usable = !!SR; },
+
+  /* Jede Sekunde: Es wird gesprochen, aber die Erkennung liefert nichts? Dann neu starten. */
+  watch() {
+    if (!this.want || this.busy || document.hidden) return;
+    if (audio.ctx && audio.ctx.state !== 'running') audio.ctx.resume?.()?.catch?.(() => {});
+    if (!this.rec) { if (!this.timer) this.schedule(); return; }
+    const now = performance.now();
+    const unheard = audio.talk - this.heardTalk > Math.min(40, 5 * 2 ** this.deaf);
+    // auch ohne Pegel (sehr leises Mikrofon) gelegentlich auffrischen, aber nie mitten im Satz
+    const stale = now - this.bornAt > 45000 && !audio.voicedRecently(now, 1500);
+    if (!unheard && !stale) return;
+    if (unheard) { this.deaf++; this.useTrack = !this.useTrack; }
+    this.flush();
+  },
 
   onResult(e) {
-    this.failures = 0;
+    this.failures = 0; this.deaf = 0; this.heardTalk = audio.talk; this.bornAt = performance.now();
+    if (!this.usable) { this.usable = true; updateChips(); }
     let all = '';
     for (let i = 0; i < e.results.length; i++) all += ' ' + e.results[i][0].transcript;
     let latest = '';
@@ -628,11 +711,15 @@ const speech = {
 
     // --- Sprachbefehle ---
     if (settings.voiceCmd && now > this.cmdCooldown) {
-      const t = ' ' + latest.toLowerCase().replace(/[^\p{L}\s]/gu, ' ') + ' ';
-      if (state === 'idle' && /aufnahme\s*(starten|start|beginnen)/.test(t)) {
+      // Auch Zweit-Vorschläge der Erkennung prüfen und Befehle, die auf zwei Ergebnisse verteilt ankommen
+      const heard = [latest, all.trim().split(/\s+/).slice(-6).join(' ')];
+      for (let i = e.resultIndex; i < e.results.length; i++)
+        for (let a = 1; a < e.results[i].length; a++) heard.push(e.results[i][a].transcript);
+      const t = heard.join(' | ').toLowerCase().replace(/[^\p{L}\s|]/gu, ' ');
+      if (state === 'idle' && CMD_START.test(t)) {
         this.cmdCooldown = now + 2500; startSequence(); return;
       }
-      if (state === 'recording' && /aufnahme\s*(beenden|stoppen|stop|ende|beendet)/.test(t)) {
+      if (state === 'recording' && CMD_STOP.test(t)) {
         this.cmdCooldown = now + 2500; stopRecording(); return;
       }
     }
@@ -789,25 +876,37 @@ const recStore = {
 let state = 'idle'; // idle | countdown | recording | done
 let wakeLock = null;
 
+let camRun = 0; // zählt mit, damit bei schnellem Wechsel nur der letzte Aufruf gilt
 async function startCamera() {
+  const run = ++camRun;
+  // Erkennung vorher lösen: Sie hängt sonst am alten Mikrofon
+  speech.busy = true; speech.drop();
   stopCamera();
+  try { await openCamera(run); }
+  finally { if (run === camRun) { speech.busy = false; speech.schedule(); } }
+}
+async function openCamera(run) {
+  let s;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    s = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: settings.camera, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
   } catch (e) {
     console.warn(e);
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); }
-    catch (e2) { toast('Kein Zugriff auf Kamera/Mikrofon. Bitte Berechtigung erlauben (HTTPS nötig).', 6000); return; }
+    if (run !== camRun) return;
+    try { s = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); }
+    catch (e2) { if (run === camRun) toast('Kein Zugriff auf Kamera/Mikrofon. Bitte Berechtigung erlauben (HTTPS nötig).', 6000); return; }
   }
-  // App wurde inzwischen verlassen: gleich wieder freigeben
-  if (document.hidden || !$('#prompter').classList.contains('active')) { stopCamera(); return; }
+  // App wurde inzwischen verlassen oder Kamera erneut gestartet: gleich wieder freigeben
+  if (run !== camRun || document.hidden || !$('#prompter').classList.contains('active')) { s.getTracks().forEach(t => t.stop()); return; }
+  stream = s;
   const cam = $('#cam');
   cam.srcObject = stream;
   cam.classList.toggle('mirror', settings.camera === 'user');
   cam.play().catch(() => {});
   audio.init(stream);
+  watchMic(stream);
 }
 function stopCamera() {
   stream?.getTracks().forEach(t => t.stop());
@@ -815,6 +914,46 @@ function stopCamera() {
   audio.analyser = null;
   const cam = $('#cam'); if (cam) cam.srcObject = null;
 }
+
+/* ---- Mikrofon-Wechsel: externes Mikrofon ein- oder ausgesteckt ---- */
+let micSig = '', micTimer = 0, micName = '';
+const BUILT_IN = /iphone|ipad|macbook|imac|built-?in|integriert|intern|^$|^default$|^standard$/i;
+/* Kennung aller Mikrofone samt Reihenfolge (das aktive steht beim iPhone vorn) */
+async function micSignature() {
+  const d = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  return d.filter(x => x.kind === 'audioinput').map(x => x.deviceId + x.label).join('|');
+}
+async function watchMic(s) {
+  const t = s.getAudioTracks()[0];
+  if (t) {
+    t.onended = () => { if (stream === s) micChanged(true); };
+    t.onmute = () => setTimeout(() => { if (stream === s && t.muted && state === 'idle') micChanged(true); }, 2000);
+    t.onunmute = () => { if (stream === s) { audio.init(s, true); speech.flush(); } };
+    if (t.label !== micName && (micName || !BUILT_IN.test(t.label))) toast('🎙 Mikrofon: ' + (t.label || 'unbekannt'));
+    micName = t.label;
+  }
+  const sig = await micSignature();
+  if (stream === s) micSig = sig;
+}
+function micChanged(force = false) {
+  clearTimeout(micTimer);
+  // kurz warten: Beim Einstecken meldet das Gerät mehrere Änderungen hintereinander
+  micTimer = setTimeout(async () => {
+    const sig = await micSignature();
+    if (!stream || (!force && sig === micSig)) return;
+    micSig = sig;
+    speech.reset();
+    if (state === 'countdown') stopRecording(); // sonst startete die Aufnahme mit dem alten Mikrofon
+    if (state === 'idle') { await startCamera(); updateChips(); return; }
+    if (state !== 'recording') return;
+    // Laufende Aufnahme nicht abbrechen, nur Tempo-Messung und Erkennung neu verbinden
+    audio.init(stream, true); speech.flush(); updateChips();
+    if (stream.getAudioTracks()[0]?.readyState !== 'live')
+      toast('Das Mikrofon wurde getrennt. Die Aufnahme läuft ohne Ton weiter – bitte beenden und neu starten.', 8000);
+  }, 700);
+}
+navigator.mediaDevices?.addEventListener?.('devicechange', () => micChanged());
+setInterval(() => speech.watch(), 1000);
 
 function pickMime() {
   const c = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -1113,9 +1252,12 @@ async function openPrompter() {
   resetPosition();
   state = 'idle';
   updateChips();
+  speech.reset();
   await startCamera();
+  if (!$('#prompter').classList.contains('active') || document.hidden) return; // inzwischen verlassen
   audio.ctx?.resume?.();
   if (wantsSpeech()) speech.start();
+  updateChips();
   requestWakeLock();
 }
 
@@ -1219,9 +1361,12 @@ function releaseDevices() {
 }
 async function resumeDevices() {
   if (!$('#prompter').classList.contains('active') || stream || state === 'done') return; // nach der Aufnahme bleibt die Kamera aus
+  speech.reset();
   await startCamera();
+  if (!$('#prompter').classList.contains('active') || document.hidden) return; // inzwischen verlassen
   audio.ctx?.resume?.();
   if (wantsSpeech()) speech.start();
+  updateChips();
   requestWakeLock();
 }
 document.addEventListener('visibilitychange', () => {
