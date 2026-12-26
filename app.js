@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '13'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '14'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -77,7 +77,7 @@ function syncSettingsUI() {
   updatePreview();
   $('#modeHint').textContent = {
     voice: 'Die Spracherkennung hört mit und hält genau das Wort an der Leselinie, das du gerade sprichst. Pausierst du, hält der Text an.',
-    tempo: 'Misst über das Mikrofon dein Sprechtempo (Silben pro Sekunde) und passt die Geschwindigkeit an. Funktioniert ohne Internet.',
+    tempo: 'Misst über das Mikrofon dein Sprechtempo und läuft nur, während du sprichst. Hört die Spracherkennung mit, wartet der Text, sobald er dir voraus ist. Funktioniert auch ohne Internet.',
     manual: 'Text läuft mit dem eingestellten Grundtempo. Leertaste/Pause-Knopf hält an.',
   }[settings.mode];
 }
@@ -292,7 +292,10 @@ const eng = {
   wps: 2.2,         // geschätzte Wörter pro Sekunde
   history: [],      // [{t, idx}]
   // Sprechtempo
-  tempoWps: 0,
+  tempoWps: 0,      // gemessenes Tempo während des Sprechens (Wörter/s)
+  matches: 0,       // wie oft die Spracherkennung die Stelle im Skript gefunden hat
+  matchTalk: 0,     // Sprechzeit-Uhr beim letzten Treffer
+  heardTalk: -99,   // Sprechzeit-Uhr beim letzten Ergebnis der Erkennung (auch ohne Treffer)
   dragging: false,
   // Stopp-Marken
   holding: -1,      // Index der Marke, an der gerade gewartet wird (-1 = keine)
@@ -320,7 +323,7 @@ function resumeFromStop() {
   wordEls[s]?.classList.remove('holding');
   eng.passed.add(s); eng.holding = -1;
   eng.spoken = Math.min(s + 1, wordEls.length - 1); eng.predicted = eng.spoken;
-  eng.lastAdvance = performance.now(); eng.history = [];
+  eng.lastAdvance = performance.now(); eng.history = []; eng.matchTalk = audio.talk;
   speech.flush(); // erzählte Geschichte nicht mit dem Skript abgleichen
   updateChips();
 }
@@ -328,6 +331,22 @@ function resumeFromStop() {
 function effectiveMode() {
   if (settings.mode === 'voice' && !speech.usable) return 'tempo';
   return settings.mode;
+}
+
+/* Sprechtempo: um wie viele Wörter rückt der Text in diesem Bild vor?
+   Grundlage ist das gemessene Tempo, und zwar nur, solange wirklich gesprochen wird. Hört die
+   Spracherkennung mit, gibt sie die Stelle im Skript vor: Der Text holt sanft auf, wartet, wenn er
+   voraus ist, und läuft nie mehr als MAX_LEAD Wörter am zuletzt erkannten Wort vorbei. */
+const MAX_LEAD = 5;
+function tempoStep(now, dt) {
+  const v = audio.talking(now) ? eng.tempoWps : 0;
+  // Ohne Treffer oder wenn die Erkennung beim Sprechen verstummt ist: nur nach Mikrofon
+  if (eng.matches < 2 || audio.talk - eng.heardTalk > 4) return v * dt;
+  // Erkennung hängt etwas nach: seitdem Gesprochenes dazurechnen
+  const est = eng.spoken + Math.min(MAX_LEAD - 1, (audio.talk - eng.matchTalk) * eng.tempoWps);
+  const err = est - eng.pos;
+  const speed = Math.max(0, Math.min(eng.tempoWps * 1.8, v + err * 0.9));
+  return Math.max(0, Math.min(speed * dt, eng.spoken + MAX_LEAD - eng.pos));
 }
 
 let lastFrame = performance.now();
@@ -343,7 +362,7 @@ function frame(now) {
   if (active && mode === 'manual') {
     eng.pos = Math.min(end, eng.pos + (settings.wpm / 60) * dt);
   } else if (active && mode === 'tempo') {
-    eng.pos = Math.min(end, eng.pos + eng.tempoWps * dt);
+    eng.pos = Math.min(end, eng.pos + tempoStep(now, dt));
   } else if (active && mode === 'voice') {
     const sinceAdv = (now - eng.lastAdvance) / 1000;
     const talking = audio.voicedRecently(now, 350);
@@ -396,7 +415,7 @@ function highlight(cur) {
 
 function resetPosition() {
   eng.pos = 0; eng.spoken = 0; eng.predicted = 0; eng.history = []; eng.lastAdvance = 0;
-  eng.wps = settings.wpm / 60; eng.tempoWps = 0;
+  eng.wps = settings.wpm / 60; audio.resetPace();
   eng.holding = -1; eng.passed = new Set();
   wordEls.forEach(e => e.classList.remove('holding'));
   lastHighlight = -1;
@@ -476,7 +495,7 @@ function resetPosition() {
     textEl.classList.remove('moving');
     const wasY = axis === 'y';
     eng.dragging = false; axis = null;
-    eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.history = [];
+    eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.history = []; eng.matchTalk = audio.talk;
     if (wasY) { wordEls.forEach(e => e.classList.remove('holding')); syncStops(); }
   };
   viewport.addEventListener('pointerup', up);
@@ -492,10 +511,20 @@ function resetPosition() {
 /* ------------------------------------------------------------------ */
 /* Audio-Analyse: Lautstärke, Sprachaktivität, Silbenrate              */
 /* ------------------------------------------------------------------ */
+const PACE_WINDOW = 6;   // Sekunden Sprechzeit, über die das Tempo gemittelt wird
+const SYLL_CAL = 1.14;   // Silben je erkannter Lautstärke-Spitze (an echten Aufnahmen geeicht)
 const audio = {
   ctx: null, analyser: null, buf: null,
-  env: 0, floor: 0.004, lastVoiced: 0, voicedSince: 0,
+  env: 0, floor: 0.004, lastVoiced: -1e6,
   peaks: [], lastPeak: 0, valley: 1, rising: false, peakVal: 0,
+  talk: 0,      // Sprechzeit-Uhr in Sekunden: läuft nur, während gesprochen wird
+  paceFrom: 0,  // Stand der Uhr, ab dem gemessen wird
+  lastTick: 0,
+  resetPace() {
+    this.peaks = []; this.paceFrom = this.talk; eng.tempoWps = settings.wpm / 60;
+    eng.matches = 0; eng.matchTalk = this.talk; eng.heardTalk = -99;
+  },
+  talking(now) { return now - this.lastVoiced < 220; },
   init(stream) {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -514,37 +543,37 @@ const audio = {
     this.analyser.getFloatTimeDomainData(this.buf);
     let sum = 0; for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
     const rms = Math.sqrt(sum / this.buf.length);
+    // unabhängig von der Bildrate des Geräts (60 oder 120 Hz)
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastTick) / 1000)), fr = dt * 60;
+    this.lastTick = now;
     // Hüllkurve & adaptiver Rauschpegel
-    this.env = this.env * 0.6 + rms * 0.4;
-    if (rms < this.floor) this.floor = this.floor * 0.9 + rms * 0.1;
-    else this.floor = Math.min(0.05, this.floor * 1.0015);
+    this.env += (rms - this.env) * (1 - 0.6 ** fr);
+    if (rms < this.floor) this.floor += (rms - this.floor) * (1 - 0.9 ** fr);
+    else this.floor = Math.min(0.05, this.floor * 1.0015 ** fr);
     const thr = Math.max(0.008, this.floor * 2.8);
     const voiced = this.env > thr;
-    if (voiced) { if (now - this.lastVoiced > 400) this.voicedSince = now; this.lastVoiced = now; }
+    if (voiced) this.lastVoiced = now;
+    if (this.talking(now)) this.talk += dt;
 
     // Silben-Erkennung: Spitzen in der Hüllkurve
     if (this.env > this.peakVal) { this.peakVal = this.env; }
     if (this.rising && this.env < this.peakVal * 0.7 && this.peakVal > thr * 1.3) {
-      if (now - this.lastPeak > 110) { this.peaks.push(now); this.lastPeak = now; }
+      if (now - this.lastPeak > 110) { this.peaks.push(this.talk); this.lastPeak = now; }
       this.rising = false; this.valley = this.env;
     }
     if (!this.rising) {
       this.valley = Math.min(this.valley, this.env);
       if (this.env > this.valley * 1.35 && this.env > thr) { this.rising = true; this.peakVal = this.env; }
     }
-    while (this.peaks.length && now - this.peaks[0] > 3000) this.peaks.shift();
+    while (this.peaks.length && this.talk - this.peaks[0] > PACE_WINDOW) this.peaks.shift();
 
-    // Sprechtempo -> Wörter/Sekunde
-    const talkingFor = Math.min(3, (now - this.voicedSince) / 1000);
-    let target = 0;
-    if (voiced || now - this.lastVoiced < 450) {
-      const syllRate = talkingFor > 0.6 ? this.peaks.length / talkingFor : (settings.wpm / 60) * syllablesPerWord;
-      const base = settings.wpm / 60;
-      target = Math.max(base * 0.45, Math.min(base * 2.2, (syllRate / syllablesPerWord) * (base / 2.17)));
-      // Normierung: 2,17 W/s ≈ 130 W/Min. – das Grundtempo verschiebt die Kurve
-    }
-    const k = target > eng.tempoWps ? 0.12 : 0.05;
-    eng.tempoWps += (target - eng.tempoWps) * k;
+    // Sprechtempo -> Wörter/Sekunde. Gezählt wird pro Sprechzeit, nicht pro Uhrzeit: Sonst gälten
+    // nach einer Pause die Silben von vorher als eben gesprochen und der Text raste los.
+    const base = settings.wpm / 60, span = Math.min(PACE_WINDOW, this.talk - this.paceFrom);
+    const measured = span > 0 ? this.peaks.length / span * SYLL_CAL / syllablesPerWord : base;
+    const trust = Math.min(1, span / PACE_WINDOW); // am Anfang zählt das Grundtempo
+    const target = Math.max(70 / 60, Math.min(210 / 60, base + (measured - base) * trust));
+    if (this.talking(now)) eng.tempoWps += (target - eng.tempoWps) * (1 - Math.exp(-dt * 1.5));
 
     $('#meter').style.width = Math.min(100, (rms / 0.12) * 100) + '%';
   },
@@ -609,7 +638,8 @@ const speech = {
     }
 
     // --- Stimme folgen ---
-    if (state === 'recording' && !eng.paused && eng.holding < 0 && effectiveMode() === 'voice') {
+    if (state === 'recording' && !eng.paused && eng.holding < 0 && effectiveMode() !== 'manual') {
+      eng.heardTalk = audio.talk;
       const spoken = all.split(/\s+/).map(normalize).filter(Boolean).slice(-6);
       matchSpoken(spoken);
     }
@@ -669,6 +699,7 @@ function advanceTo(idx) {
   const now = performance.now();
   eng.spoken = Math.min(idx, wordEls.length - 1);
   eng.lastAdvance = now;
+  eng.matches++; eng.matchTalk = audio.talk;
   eng.history.push({ t: now, idx });
   while (eng.history.length && now - eng.history[0].t > 6000) eng.history.shift();
   if (eng.history.length >= 2) {
@@ -839,7 +870,7 @@ async function startRecording() {
   recStart = Date.now();
   eng.running = true; eng.paused = false;
   eng.spoken = Math.round(eng.pos); eng.predicted = eng.pos; eng.lastAdvance = performance.now();
-  eng.wps = settings.wpm / 60; eng.history = [];
+  eng.wps = settings.wpm / 60; eng.history = []; audio.resetPace();
   eng.holding = -1; eng.passed = new Set(stops.filter(s => s < eng.pos - 0.5));
   lastHighlight = -1;
   $('#btnRec').classList.add('recording');
@@ -1002,7 +1033,7 @@ async function openPrompter() {
   requestWakeLock();
 }
 
-function wantsSpeech() { return settings.voiceCmd || settings.mode === 'voice' || stops.length > 0; }
+function wantsSpeech() { return settings.voiceCmd || settings.mode !== 'manual' || stops.length > 0; }
 
 function closePrompter() {
   if (state === 'recording') stopRecording();
@@ -1056,7 +1087,7 @@ function applySettings(key) {
 function togglePause() {
   if (eng.holding >= 0) { resumeFromStop(); return; } // an der Marke: ❚❚ = weiter
   eng.paused = !eng.paused;
-  if (!eng.paused) { eng.spoken = Math.max(eng.spoken, Math.round(eng.pos)); eng.predicted = eng.pos; eng.lastAdvance = performance.now(); }
+  if (!eng.paused) { eng.spoken = Math.max(eng.spoken, Math.round(eng.pos)); eng.predicted = eng.pos; eng.lastAdvance = performance.now(); eng.matchTalk = audio.talk; }
   updateChips();
 }
 
