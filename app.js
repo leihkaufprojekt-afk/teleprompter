@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '12'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '13'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -688,7 +688,7 @@ function advanceTo(idx) {
 /* ------------------------------------------------------------------ */
 let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, lastBlob = null, lastName = '', lastUrl = '';
 
-/* Aufnahme-Speicher (IndexedDB): Jede Sekunde Video wird sofort auf den
+/* Aufnahme-Speicher (IndexedDB): Alle paar Sekunden (sliceMs) wird das Video sofort auf den
    Speicher des Geräts geschrieben statt im Arbeitsspeicher gesammelt.
    So stürzt die App bei langen Aufnahmen nicht ab, und falls doch, ist das
    Video beim nächsten Öffnen noch da („Letzte Aufnahme“). Es wird immer nur
@@ -807,6 +807,17 @@ function recordingName(type, d = new Date()) {
   return `teleprompter-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.${ext}`;
 }
 
+/* iPhone: An jeder Speichergrenze steht in der Aufnahme ein großes Schlüsselbild, oft mit falscher
+   Bildzeit. Deshalb dort seltener speichern; bei einem Absturz fehlen höchstens die letzten 4 Sekunden. */
+const sliceMs = () => IS_IOS ? 4000 : 1000;
+
+/* iPhone-Aufnahme: ungleichmäßige Bildzeiten glätten (mp4fix.js). Klappt das nicht, bleibt das Original. */
+async function steady(blob) {
+  if (!IS_IOS || !blob.type.includes('mp4')) return blob;
+  try { return await mp4fix.fix(blob); }
+  catch (e) { console.warn('Bildtakt nicht geglättet', e); return blob; }
+}
+
 async function startRecording() {
   const mime = pickMime();
   if (mime === null) { toast('Aufnahme wird von diesem Browser nicht unterstützt.'); state = 'idle'; return; }
@@ -816,14 +827,14 @@ async function startRecording() {
   catch { recorder = new MediaRecorder(stream); }
   const type = recorder.mimeType || mime || 'video/webm';
   const now = new Date();
-  await recStore.begin({ id: now.getTime(), name: recordingName(type, now), type, started: now.getTime(), finished: false, saved: false });
+  await recStore.begin({ id: now.getTime(), name: recordingName(type, now), type, sliceMs: sliceMs(), started: now.getTime(), finished: false, saved: false });
   if (state !== 'countdown') return; // währenddessen abgebrochen
   recorder.ondataavailable = e => {
     if (!e.data.size) return;
     if (recStore.ok) recStore.add(e.data); else chunks.push(e.data);
   };
   recorder.onstop = onRecordingStopped;
-  recorder.start(1000);
+  recorder.start(sliceMs());
   state = 'recording';
   recStart = Date.now();
   eng.running = true; eng.paused = false;
@@ -860,9 +871,9 @@ async function onRecordingStopped() {
   if (recStore.ok) {
     await recStore.finish({ finished: true, ended: Date.now() });
     const r = await recStore.blob();
-    if (r) { showResult(r.blob, r.meta.name, true); return; }
+    if (r) { showResult(await steady(r.blob), r.meta.name, true); return; }
   }
-  showResult(new Blob(chunks, { type }), recordingName(type), true);
+  showResult(await steady(new Blob(chunks, { type })), recordingName(type), true);
   chunks = [];
 }
 
@@ -950,7 +961,8 @@ async function updateRecoveryBar() {
   const n = await recStore.tx(['chunks'], 'readonly', t => t.objectStore('chunks').count()).catch(() => 0);
   if (!n) { bar.classList.add('hidden'); return; }
   const d = new Date(m.started), p = x => String(x).padStart(2, '0');
-  const dur = n < 60 ? `${n} Sek.` : `${Math.round(n / 60)} Min.`;
+  const sec = Math.round(n * (m.sliceMs || 1000) / 1000);
+  const dur = sec < 60 ? `${sec} Sek.` : `${Math.round(sec / 60)} Min.`;
   $('#recoveryText').textContent = (m.saved ? '✓ ' : m.finished ? '' : '⚠︎ ') +
     `Letzte Aufnahme vom ${p(d.getDate())}.${p(d.getMonth() + 1)}. um ${p(d.getHours())}:${p(d.getMinutes())} Uhr (ca. ${dur})` +
     (m.saved ? ' – gesichert.' : m.finished ? ' – noch nicht gesichert.' : ' – wurde unterbrochen, ist aber gespeichert.');
@@ -959,6 +971,7 @@ async function updateRecoveryBar() {
 $('#btnRecover')?.addEventListener('click', async () => {
   const b = $('#btnRecover'); b.disabled = true; b.textContent = 'Lädt …';
   const r = await recStore.blob().catch(() => null);
+  if (r) r.blob = await steady(r.blob);
   b.disabled = false; b.textContent = 'Ansehen & sichern';
   if (!r) { toast('Aufnahme nicht mehr vorhanden.'); updateRecoveryBar(); return; }
   showResult(r.blob, r.meta.name, false);
