@@ -5,6 +5,7 @@
    sieht man das als Ruckeln. Hier werden die Zeiten geglättet und das fragmentierte MP4 als
    normales MP4 neu verpackt. Bild- und Tondaten bleiben unverändert (nur Blob-Ausschnitte,
    das Video wird nicht in den Arbeitsspeicher geladen).
+   Lange Aufnahmen werden zusätzlich an Schlüsselbildern in Teile zerlegt (siehe process).
    Bei allem Unerwarteten wird ein Fehler geworfen; der Aufrufer behält dann das Original. */
 const mp4fix = (() => {
   const TS = 90000;               // Zeitbasis der neuen Videospur
@@ -151,41 +152,73 @@ const mp4fix = (() => {
     return r;
   };
 
-  async function fix(blob) {
-    // Kästen auf oberster Ebene durchgehen; nur Köpfe lesen, nie die Bilddaten
+  /* Aufnahme einlesen: nur Köpfe, nie die Bilddaten. Fehlt am Ende etwas (Absturz während der
+     Aufnahme), wird das letzte, unvollständige Stück weggelassen. */
+  async function load(blob) {
     const read = async (a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
-    let tracks = null, moov = null, frags = 0;
+    let tracks = null, moov = null, frags = 0, undo = null;
     for (let p = 0; p + 8 <= blob.size;) {
       const h = await read(p, p + 16), d = view(h), t = type(h, 4);
       let size = d.getUint32(0);
       if (size === 1) size = Number(d.getBigUint64(8));
       if (size === 0) size = blob.size - p;
       if (size < 8) fail('Box beschädigt');
-      if (p + size > blob.size) fail('Datei unvollständig');
+      if (p + size > blob.size) {
+        if (t === 'mdat' && undo) { undo(); frags--; }
+        if (!frags) fail('Datei unvollständig');
+        undo = null;
+        break;
+      }
       if (t === 'moov') { moov = (await read(p, p + size)).subarray(8); tracks = readTracks(moov); }
-      else if (t === 'moof') { if (!tracks) fail('moov fehlt'); readMoof((await read(p, p + size)).subarray(8), p, tracks); frags++; }
+      else if (t === 'moof') {
+        if (!tracks) fail('moov fehlt');
+        const old = [...tracks.values()].map(x => [x, x.sizes.length, x.keys.length, x.chunks.length, x.end]);
+        undo = () => { for (const [x, n, k, c, e] of old) { x.times.length = x.sizes.length = n; x.keys.length = k; x.chunks.length = c; x.end = e; } };
+        readMoof((await read(p, p + size)).subarray(8), p, tracks); frags++;
+      } else if (t === 'mdat') undo = null;
       p += size;
     }
+    if (undo) { undo(); frags--; } // Kopf ohne zugehörige Bilddaten
     if (!frags) fail('nicht fragmentiert');
     const list = [...tracks.values()].filter(t => t.sizes.length);
     const video = list.find(t => t.video);
     if (!video || video.sizes.length < 2) fail('keine Videospur');
-
     for (const t of list) {
-      const n = t.sizes.length;
-      let times = t.times, end = t.end;
-      if (t.video) {
-        const sec = smooth(times.map(x => x / t.scale));
-        times = sec.map(x => Math.max(0, Math.round(x * TS)));
-        end = Math.round((sec[n - 1] + (sec[n - 1] - sec[0]) / (n - 1)) * TS);
-        t.scale = TS;
-      }
-      // Erstes Bild gilt ab 0, damit Bild und Ton ohne Schnittliste synchron bleiben
-      t.durs = times.map((x, i) => (i + 1 < n ? times[i + 1] : end) - (i ? x : 0));
-      if (t.durs.some(x => x < 0)) fail('Zeitfolge');
-      t.total = end;
+      if (!t.video) continue;
+      const n = t.sizes.length, sec = smooth(t.times.map(x => x / t.scale));
+      t.times = sec.map(x => Math.max(0, Math.round(x * TS)));
+      t.end = Math.round((sec[n - 1] + (sec[n - 1] - sec[0]) / (n - 1)) * TS);
+      t.scale = TS;
     }
+    return { moov, list, video };
+  }
 
+  /* Ausschnitt einer Spur: Bilder/Tonstücke a..b (ohne b), Zeit 0 = from (in Zeiteinheiten der Spur) */
+  function cut(t, a, b, from) {
+    const times = t.times.slice(a, b), end = b < t.times.length ? t.times[b] : t.end;
+    const durs = times.map((x, i) => (i + 1 < times.length ? times[i + 1] : end) - x);
+    // Erstes Bild gilt ab 0, damit Bild und Ton ohne Schnittliste synchron bleiben
+    const lead = times[0] - from;
+    if (a === 0 || lead > durs[0]) durs[0] += lead;
+    if (durs.some(x => x < 0)) fail('Zeitfolge');
+    const chunks = [];
+    let first = 0;
+    for (const c of t.chunks) {
+      const lo = Math.max(a, first), hi = Math.min(b, first + c.n);
+      if (lo < hi) {
+        let pos = c.pos, len = 0;
+        for (let i = first; i < lo; i++) pos += t.sizes[i];
+        for (let i = lo; i < hi; i++) len += t.sizes[i];
+        chunks.push({ pos, len, n: hi - lo });
+      }
+      first += c.n;
+    }
+    return { ...t, durs, chunks, total: durs.reduce((s, x) => s + x, 0), sizes: t.sizes.slice(a, b),
+      keys: t.keys.filter(k => k > a && k <= b).map(k => k - a) };
+  }
+
+  /* Fertiges MP4 aus Spur-Ausschnitten zusammensetzen */
+  function assemble(blob, moov, list) {
     // Reihenfolge der Datenblöcke wie im Original, damit Bild und Ton verschränkt bleiben
     const order = list.flatMap(t => t.chunks.map(c => ({ ...c, t }))).sort((a, b) => a.pos - b.pos);
     const dataLen = order.reduce((s, c) => s + c.len, 0);
@@ -216,6 +249,48 @@ const mp4fix = (() => {
     const mdat = u32([dataLen + 8, 0x6d646174]);
     return new Blob([ftyp, build(start), mdat, ...order.map(c => blob.slice(c.pos, c.pos + c.len))], { type: blob.type });
   }
-  return { fix, smooth };
+
+  /* Schnittstellen (Bildnummern) so wählen, dass jedes Teil höchstens etwa maxBytes groß ist.
+     Geschnitten wird nur vor Schlüsselbildern, dadurch geht kein einziges Bild verloren. */
+  function cutPoints(video, bytes, maxBytes) {
+    const n = Math.ceil(bytes / maxBytes), goal = video.sizes.reduce((s, x) => s + x, 0) / n;
+    const at = [0], keys = new Set(video.keys);
+    let sum = 0;
+    video.sizes.forEach((s, i) => {
+      if (i && at.length < n && keys.has(i + 1) && sum >= goal * at.length) at.push(i);
+      sum += s;
+    });
+    return at;
+  }
+
+  /* Liefert { blob, parts }: das ganze geglättete Video und – falls größer als maxBytes –
+     dieselbe Aufnahme lückenlos in Teilen: parts = [{ blob, start, end }] (Sekunden). */
+  async function process(blob, maxBytes = Infinity) {
+    const { moov, list, video } = await load(blob);
+    const whole = assemble(blob, moov, list.map(t => cut(t, 0, t.times.length, 0)));
+    if (whole.size <= maxBytes) return { blob: whole, parts: [] };
+    const at = cutPoints(video, whole.size, maxBytes);
+    if (at.length < 2) return { blob: whole, parts: [] };
+    // Zeitpunkt -> Tonstück, das dem Schnitt am nächsten liegt
+    const near = (t, sec) => {
+      const x = sec * t.scale, i = t.times.findIndex(v => v >= x);
+      if (i < 0) return t.times.length;
+      return i && x - t.times[i - 1] < t.times[i] - x ? i - 1 : i;
+    };
+    const parts = at.map((a, k) => {
+      const last = k + 1 === at.length, b = last ? video.times.length : at[k + 1];
+      const start = k ? video.times[a] / TS : 0, end = (last ? video.end : video.times[b]) / TS;
+      const cuts = [];
+      for (const t of list) {
+        const lo = t === video ? a : k ? near(t, start) : 0;
+        const hi = t === video ? b : last ? t.times.length : near(t, end);
+        if (lo < hi) cuts.push(cut(t, lo, hi, Math.round(start * t.scale)));
+      }
+      return { blob: assemble(blob, moov, cuts), start, end };
+    });
+    return { blob: whole, parts };
+  }
+  const fix = async blob => (await process(blob)).blob;
+  return { fix, process, smooth };
 })();
 if (typeof module !== 'undefined') module.exports = mp4fix;

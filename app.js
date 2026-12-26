@@ -2,7 +2,7 @@
    Keine Abhängigkeiten, läuft als installierbare Web-App (PWA). */
 'use strict';
 
-const APP_VERSION = '14'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
+const APP_VERSION = '15'; // bei jeder Änderung erhöhen (auch CACHE in sw.js)
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -717,7 +717,8 @@ function advanceTo(idx) {
 /* ------------------------------------------------------------------ */
 /* Kamera & Aufnahme                                                   */
 /* ------------------------------------------------------------------ */
-let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, lastBlob = null, lastName = '', lastUrl = '';
+let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, lastBlob = null, lastName = '', lastUrl = '', lastParts = [];
+let discardId = 0; // Aufnahme, die laut Nachfrage überschrieben werden darf
 
 /* Aufnahme-Speicher (IndexedDB): Alle paar Sekunden (sliceMs) wird das Video sofort auf den
    Speicher des Geräts geschrieben statt im Arbeitsspeicher gesammelt.
@@ -725,7 +726,7 @@ let stream = null, recorder = null, chunks = [], recStart = 0, recTimer = null, 
    Video beim nächsten Öffnen noch da („Letzte Aufnahme“). Es wird immer nur
    die letzte Aufnahme aufgehoben. */
 const recStore = {
-  db: null, ok: false, id: 0, n: 0, queue: Promise.resolve(),
+  db: null, ok: false, id: 0, n: 0, kept: new Map(), queue: Promise.resolve(),
   open() {
     if (this.db) return Promise.resolve(this.db);
     return new Promise((res, rej) => {
@@ -750,7 +751,7 @@ const recStore = {
   async begin(meta) {
     try {
       await this.tx(['chunks', 'meta'], 'readwrite', t => { t.objectStore('chunks').clear(); t.objectStore('meta').clear(); t.objectStore('meta').put(meta); });
-      this.ok = true; this.id = meta.id; this.n = 0; this.queue = Promise.resolve();
+      this.ok = true; this.id = meta.id; this.n = 0; this.kept.clear(); this.queue = Promise.resolve();
       navigator.storage?.persist?.().catch(() => {});
     } catch (e) { console.warn('Aufnahme-Speicher nicht verfügbar', e); this.ok = false; }
     return this.ok;
@@ -758,7 +759,12 @@ const recStore = {
   add(blob) {
     const i = this.n++, id = this.id;
     this.queue = this.queue.then(() => this.tx(['chunks'], 'readwrite', t => { t.objectStore('chunks').put(blob, id + ':' + String(i).padStart(6, '0')); }))
-      .catch(e => { console.warn('Chunk nicht gespeichert', e); });
+      .catch(e => {
+        // Speicher voll o. Ä.: Stück im Arbeitsspeicher behalten, damit im Video keine Lücke entsteht
+        console.warn('Chunk nicht gespeichert', e);
+        if (!this.kept.size) toast('Der Gerätespeicher ist fast voll. Bitte Aufnahme bald beenden und sichern.', 8000);
+        this.kept.set(id + ':' + String(i).padStart(6, '0'), blob);
+      });
     return this.queue;
   },
   async finish(patch) {
@@ -771,11 +777,14 @@ const recStore = {
   },
   async blob() {
     const m = await this.meta(); if (!m) return null;
-    const parts = await this.tx(['chunks'], 'readonly', t => t.objectStore('chunks').getAll());
+    const [keys, vals] = await Promise.all(['getAllKeys', 'getAll'].map(f => this.tx(['chunks'], 'readonly', t => t.objectStore('chunks')[f]())));
+    const all = new Map(keys.map((k, i) => [k, vals[i]]));
+    for (const [k, b] of this.kept) all.set(k, b);
+    const parts = [...all.keys()].sort().map(k => all.get(k));
     if (!parts.length) return null;
     return { meta: m, blob: new Blob(parts, { type: m.type }) };
   },
-  clear() { return this.tx(['chunks', 'meta'], 'readwrite', t => { t.objectStore('chunks').clear(); t.objectStore('meta').clear(); }).catch(() => {}); },
+  clear() { this.kept.clear(); return this.tx(['chunks', 'meta'], 'readwrite', t => { t.objectStore('chunks').clear(); t.objectStore('meta').clear(); }).catch(() => {}); },
 };
 let state = 'idle'; // idle | countdown | recording | done
 let wakeLock = null;
@@ -842,11 +851,27 @@ function recordingName(type, d = new Date()) {
    Bildzeit. Deshalb dort seltener speichern; bei einem Absturz fehlen höchstens die letzten 4 Sekunden. */
 const sliceMs = () => IS_IOS ? 4000 : 1000;
 
-/* iPhone-Aufnahme: ungleichmäßige Bildzeiten glätten (mp4fix.js). Klappt das nicht, bleibt das Original. */
+/* Beim Teilen lädt das iPhone die ganze Datei mehrfach in den Arbeitsspeicher; ab einigen hundert MB
+   beendet es die App. Größere Videos werden deshalb in Teilen (je ca. 4 Minuten) gesichert. */
+const SHARE_MAX = 150e6;
+
+/* iPhone-Aufnahme: ungleichmäßige Bildzeiten glätten und lange Videos teilen (mp4fix.js).
+   Klappt das nicht, bleibt das Original. Ergebnis: { blob, parts } */
 async function steady(blob) {
-  if (!IS_IOS || !blob.type.includes('mp4')) return blob;
-  try { return await mp4fix.fix(blob); }
-  catch (e) { console.warn('Bildtakt nicht geglättet', e); return blob; }
+  if (!IS_IOS || !blob.type.includes('mp4')) return { blob, parts: [] };
+  try { return await mp4fix.process(blob, SHARE_MAX); }
+  catch (e) { console.warn('Aufnahme nicht aufbereitet', e); return { blob, parts: [] }; }
+}
+
+/* Vor dem Überschreiben fragen, falls die letzte Aufnahme noch nicht gesichert ist */
+async function mayOverwrite() {
+  const m = await recStore.meta();
+  if (!m || m.saved || m.id === discardId) return true;
+  const n = await recStore.tx(['chunks'], 'readonly', t => t.objectStore('chunks').count()).catch(() => 0);
+  if (!n && !recStore.kept.size) return true;
+  if (!confirm('Die letzte Aufnahme ist noch nicht gesichert. Eine neue Aufnahme überschreibt sie. Trotzdem weiter?')) return false;
+  discardId = m.id;
+  return true;
 }
 
 async function startRecording() {
@@ -898,19 +923,36 @@ function stopRecording() {
 async function onRecordingStopped() {
   const type = recorder?.mimeType || chunks[0]?.type || 'video/webm';
   $('#result').classList.remove('hidden');
+  // Kamera und Spracherkennung aus: Der Arbeitsspeicher wird jetzt für das Sichern gebraucht
+  speech.stop(); stopCamera();
+  clearPlayback();
+  $$('#result .btn').forEach(b => b.classList.add('hidden'));
+  $('#parts').replaceChildren();
   setSaveStatus('Video wird vorbereitet …');
-  if (recStore.ok) {
-    await recStore.finish({ finished: true, ended: Date.now() });
-    const r = await recStore.blob();
-    if (r) { showResult(await steady(r.blob), r.meta.name, true); return; }
+  try {
+    if (recStore.ok) {
+      // Bei vollem Speicher scheitert evtl. nur dieser Vermerk – die Aufnahme selbst ist trotzdem da
+      await recStore.finish({ finished: true, ended: Date.now() }).catch(e => console.warn(e));
+      const r = await recStore.blob();
+      if (r) { showResult(await steady(r.blob), r.meta, true); return; }
+    }
+    showResult(await steady(new Blob(chunks, { type })), { name: recordingName(type) }, true);
+    chunks = [];
+  } catch (e) {
+    console.warn(e);
+    $('#btnAgain').classList.remove('hidden');
+    setSaveStatus('Das Video konnte gerade nicht geladen werden. Bitte die App schließen, neu öffnen und oben auf „Ansehen & sichern“ tippen.', 'warn');
   }
-  showResult(await steady(new Blob(chunks, { type })), recordingName(type), true);
-  chunks = [];
+}
+
+function clearPlayback() {
+  const v = $('#playback');
+  v.pause(); v.removeAttribute('src'); v.load();
 }
 
 /* Ergebnis anzeigen – nach einer Aufnahme oder für die wiederhergestellte letzte Aufnahme */
-function showResult(blob, name, fresh) {
-  lastBlob = blob; lastName = name;
+function showResult({ blob, parts }, meta, fresh) {
+  lastBlob = blob; lastName = meta.name; lastParts = parts;
   if (lastUrl) URL.revokeObjectURL(lastUrl);
   const url = lastUrl = URL.createObjectURL(lastBlob);
   $('#playback').src = url;
@@ -918,15 +960,22 @@ function showResult(blob, name, fresh) {
   const file = new File([lastBlob], lastName, { type: lastBlob.type });
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
   $('#result').classList.remove('hidden');
+  $$('#result .btn').forEach(b => b.classList.remove('hidden'));
+  renderParts(canShare ? meta.partsDone || [] : null);
   $('#btnAgain').textContent = $('#prompter').classList.contains('active') ? 'Neue Aufnahme' : 'Schließen';
   $('#result h2').textContent = fresh ? 'Aufnahme fertig' : 'Letzte Aufnahme';
 
   if (IS_MOBILE) {
     // Handy: Browser dürfen nicht still in die Fotos-App schreiben – ein Tipp auf
     // „In Fotos sichern“ öffnet das Teilen-Menü mit „Video sichern“.
-    $('#btnShare').classList.toggle('hidden', !canShare);
+    $('#btnShare').classList.toggle('hidden', !canShare || parts.length > 0 || (IS_IOS && blob.size > SHARE_MAX * 1.5));
     $('#btnDownload').textContent = canShare ? 'In Dateien laden' : 'Speichern';
-    setSaveStatus(canShare
+    if (canShare && parts.length) $('#btnDownload').textContent = 'Ganzes Video in Dateien laden';
+    setSaveStatus(canShare && parts.length
+      ? `Langes Video: Tippe die ${parts.length} Teile nacheinander an und wähle jeweils „Video sichern“. Sie schließen lückenlos aneinander an.`
+      : canShare && $('#btnShare').classList.contains('hidden')
+      ? 'Das Video ist zu groß für die direkte Übergabe an Fotos. Lade es in Dateien und sichere es von dort über „Teilen“ in Fotos.'
+      : canShare
       ? (IS_IOS ? 'Tippe auf „In Fotos sichern“ und dann auf „Video sichern“ – das Video landet in deiner Mediathek.'
                 : 'Tippe auf „In Fotos sichern“ und wähle deine Galerie bzw. Google Fotos.')
       : 'Tippe auf „Speichern“ – das Video landet im Download-Ordner und erscheint in der Galerie.', '');
@@ -955,6 +1004,7 @@ async function saveOnLaptop() {
       });
       const data = await res.json();
       if (!data.ok) throw new Error('save failed');
+      recStore.finish({ saved: true }).then(updateRecoveryBar).catch(e => console.warn(e));
       setSaveStatus(`✓ Gespeichert: TELEPROMPTER/Aufnahmen/${data.file}`, 'ok');
       return;
     } catch (e) { console.warn(e); }
@@ -964,24 +1014,59 @@ async function saveOnLaptop() {
   setSaveStatus('Lokaler Server nicht gefunden – das Video wurde in deinen Download-Ordner geladen. Starte die App mit „Teleprompter starten.command“, damit Aufnahmen direkt im Ordner TELEPROMPTER landen.', 'warn');
 }
 
+/* Teilen-Menü öffnen. Die Vorschau wird solange entladen, damit genug Arbeitsspeicher frei ist. */
+let sharing = false;
+async function shareFile(blob, name) {
+  if (sharing) return false;
+  sharing = true;
+  clearPlayback();
+  try { await navigator.share({ files: [new File([blob], name, { type: blob.type })] }); return true; }
+  catch (e) {
+    console.warn(e);
+    if (e.name !== 'AbortError') setSaveStatus('Das Sichern hat nicht geklappt. Die Aufnahme ist weiter auf dem Gerät gespeichert – bitte noch einmal tippen.', 'warn');
+    return false;
+  } finally { sharing = false; $('#playback').src = lastUrl; }
+}
 $('#btnShare').addEventListener('click', async () => {
-  $('#playback').pause();
-  const file = new File([lastBlob], lastName, { type: lastBlob.type });
-  try {
-    await navigator.share({ files: [file] });
-    setSaveStatus('✓ Geteilt / gesichert.', 'ok');
-    recStore.finish({ saved: true }).then(updateRecoveryBar);
-  } catch (e) { console.warn(e); }
+  if (!await shareFile(lastBlob, lastName)) return;
+  setSaveStatus('✓ Geteilt / gesichert.', 'ok');
+  recStore.finish({ saved: true }).then(updateRecoveryBar).catch(e => console.warn(e));
 });
-$('#btnDownload').addEventListener('click', () => { recStore.finish({ saved: true }).then(updateRecoveryBar); });
-$('#btnAgain').addEventListener('click', () => {
+
+/* Lange Videos: eine Taste je Teil. Was schon gesichert ist, wird gemerkt – auch über einen Neustart hinweg. */
+function renderParts(done) {
+  const box = $('#parts'); box.replaceChildren();
+  if (!done) return;
+  const next = lastParts.findIndex((_, i) => !done.includes(i));
+  const time = s => `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
+  lastParts.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.className = 'btn' + (i === next ? ' primary' : '');
+    b.textContent = `${done.includes(i) ? '✓ ' : ''}Teil ${i + 1} in Fotos sichern · ${time(p.start)}–${time(p.end)}`;
+    b.addEventListener('click', async () => {
+      if (!await shareFile(p.blob, lastName.replace(/(\.\w+)$/, `_Teil-${i + 1}$1`))) return;
+      if (!done.includes(i)) done.push(i);
+      const all = done.length === lastParts.length;
+      renderParts(done);
+      setSaveStatus(all ? '✓ Alle Teile gesichert.' : `✓ Teil ${i + 1} gesichert. Noch ${lastParts.length - done.length} offen.`, 'ok');
+      recStore.finish({ partsDone: done, ...(all ? { saved: true } : {}) }).then(updateRecoveryBar).catch(e => console.warn(e));
+    });
+    box.append(b);
+  });
+}
+// iPhone: Ob der Download wirklich angekommen ist, erfährt die App nicht – daher dort nicht als gesichert vermerken
+$('#btnDownload').addEventListener('click', () => { if (!IS_IOS) recStore.finish({ saved: true }).then(updateRecoveryBar).catch(e => console.warn(e)); });
+$('#btnAgain').addEventListener('click', async () => {
+  const again = $('#prompter').classList.contains('active');
+  if (again && !await mayOverwrite()) return;
   $('#result').classList.add('hidden');
-  $('#playback').pause();
+  clearPlayback();
   updateRecoveryBar();
-  if (!$('#prompter').classList.contains('active')) return;
+  if (!again) return;
   state = 'idle';
   resetPosition();
   updateChips();
+  resumeDevices();
 });
 
 /* Startbildschirm: Hinweis auf die gespeicherte letzte Aufnahme */
@@ -1002,10 +1087,10 @@ async function updateRecoveryBar() {
 $('#btnRecover')?.addEventListener('click', async () => {
   const b = $('#btnRecover'); b.disabled = true; b.textContent = 'Lädt …';
   const r = await recStore.blob().catch(() => null);
-  if (r) r.blob = await steady(r.blob);
+  const v = r && await steady(r.blob);
   b.disabled = false; b.textContent = 'Ansehen & sichern';
   if (!r) { toast('Aufnahme nicht mehr vorhanden.'); updateRecoveryBar(); return; }
-  showResult(r.blob, r.meta.name, false);
+  showResult(v, r.meta, false);
 });
 $('#btnRecoverDel')?.addEventListener('click', async () => {
   if (!confirm('Letzte Aufnahme vom Gerät löschen? Das kann nicht rückgängig gemacht werden.')) return;
@@ -1022,6 +1107,7 @@ function show(id) {
 async function openPrompter() {
   scriptText = scriptEl.value;
   if (!scriptText.trim()) { scriptEl.focus(); return; }
+  if (!await mayOverwrite()) return;
   show('prompter');
   renderScript();
   resetPosition();
@@ -1132,7 +1218,7 @@ function releaseDevices() {
   wakeLock?.release?.().catch(() => {}); wakeLock = null;
 }
 async function resumeDevices() {
-  if (!$('#prompter').classList.contains('active') || stream) return;
+  if (!$('#prompter').classList.contains('active') || stream || state === 'done') return; // nach der Aufnahme bleibt die Kamera aus
   await startCamera();
   audio.ctx?.resume?.();
   if (wantsSpeech()) speech.start();
